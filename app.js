@@ -5275,13 +5275,21 @@ document.addEventListener('DOMContentLoaded', () => {
   setTimeout(() => {
     initCategoryColorPickers();
     
+    // 버전 문구를 직접 적지 않고 실행 중인 앱의 실제 버전을 표시합니다.
+    const versionLabel = document.getElementById('app-version-label');
+    if (versionLabel && window.electronAPI?.getAppVersion) {
+      window.electronAPI.getAppVersion()
+        .then(version => { versionLabel.textContent = `현재 버전: v${version}`; })
+        .catch(() => { versionLabel.textContent = '버전 정보를 불러올 수 없습니다.'; });
+    }
+
     const btnCheckUpdate = document.getElementById('btn-check-update');
     if (btnCheckUpdate) {
       btnCheckUpdate.addEventListener('click', () => {
         if (window.electronAPI && window.electronAPI.send) {
           window.electronAPI.send('check-for-updates-manual');
         } else {
-          alert('현재 버전: v1.0.7 (GitHub Repository: ugulsunday1306-droid/Calander)');
+          alert('업데이트 확인은 설치된 앱에서만 사용할 수 있습니다.');
         }
       });
     }

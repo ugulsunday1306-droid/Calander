@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   snoozeAlarm: () => ipcRenderer.send('snooze-alarm'),
   registerGlobalShortcut: (accelerator) => ipcRenderer.invoke('register-global-shortcut', accelerator),
   send: (channel, data) => ipcRenderer.send(channel, data),
+  getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   checkForUpdates: () => ipcRenderer.send('check-for-updates-manual'),
   startDownloadUpdate: () => ipcRenderer.send('start-download-update'),
   startDirectUpdate: (downloadUrl) => ipcRenderer.send('start-direct-update', downloadUrl),

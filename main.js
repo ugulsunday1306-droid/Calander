@@ -351,6 +351,9 @@ function checkForGitHubUpdates(isManualCheck = false) {
   });
 }
 
+// 화면에 표시할 버전. package.json 의 version 하나만 올리면 표시와 업데이트 비교에 함께 쓰입니다.
+ipcMain.handle('get-app-version', () => app.getVersion());
+
 ipcMain.on('start-download-update', () => {
   if (!pendingDownloadUrl) return;
   const tempZipPath = path.join(app.getPath('temp'), 'ugul_update.zip');
