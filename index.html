@@ -9,9 +9,21 @@
   <script src="lucide.min.js"></script>
   <!-- Custom Stylesheet -->
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="glass.css">
+  <link rel="stylesheet" href="liquid.css">
+  <link rel="stylesheet" href="workspace-ui.css">
+  <link rel="stylesheet" href="tab-liquid.css">
+  <link rel="stylesheet" href="elastic-ui.css">
+  <link rel="stylesheet" href="month-calendar.css">
+  <link rel="stylesheet" href="liquid-boost.css">
+  <link rel="stylesheet" href="startup.css">
 </head>
 <body>
-  <div class="app-container">
+  <div id="startup-splash" role="status" aria-live="polite">
+    <div class="startup-glass"><span class="startup-mark" aria-hidden="true">◷</span><h1>UGUL Calander</h1><p id="startup-message">앱을 불러오는 중입니다</p><div class="startup-track" aria-hidden="true"><span></span></div></div>
+  </div>
+  <script src="startup.js"></script>
+  <div class="app-container" inert>
     
     <!-- Sidebar: Controls & Presets -->
     <aside class="sidebar">
@@ -262,7 +274,7 @@
               <span style="font-weight: 700; font-size: 0.95rem; color: #fff;">메모장</span>
             </div>
             <div class="memo-hint-area">
-              <span>💡 Ctrl+V: 이미지/텍스트 붙여넣기 | 더블클릭: 메모작성 | 마우스 드래그: 위치 이동</span>
+              <span title="크기 조절 핸들 더블클릭: 텍스트에 맞춤 · Ctrl+휠: 글자 크기">💡 Ctrl+V: 붙여넣기 | 더블클릭: 메모작성 | Ctrl+드래그: 카드 스냅</span>
             </div>
             <div class="memo-actions-area">
               <button id="btn-clear-memo" class="btn btn-secondary btn-sm" style="padding: 0.35rem 0.7rem; font-size: 0.75rem; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.3); color: #fca5a5;">
@@ -616,5 +628,10 @@
 
   <!-- Custom Script -->
   <script src="app.js"></script>
+  <script src="workspace-ui.js"></script>
+  <script src="month-calendar.js"></script>
+  <script src="tab-liquid.js"></script>
+  <script src="liquid-refract.js"></script>
+  <script src="animation-diagnostics.js"></script>
 </body>
 </html>

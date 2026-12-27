@@ -3,6 +3,7 @@ const fs = require('fs');
 
 contextBridge.exposeInMainWorld('electronAPI', {
   saveEvents: (payload) => ipcRenderer.sendSync('save-events', payload),
+  saveEventsAsync: (payload) => ipcRenderer.send('save-events-async', payload),
   loadEvents: () => ipcRenderer.sendSync('load-events'),
   saveMemoImage: (base64Data) => ipcRenderer.sendSync('save-memo-image', base64Data),
   cleanUnusedMemoImages: (activePaths) => ipcRenderer.send('clean-unused-memo-images', activePaths),
@@ -19,6 +20,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   startDownloadUpdate: () => ipcRenderer.send('start-download-update'),
   startDirectUpdate: (downloadUrl) => ipcRenderer.send('start-direct-update', downloadUrl),
   getAutoLaunch: () => ipcRenderer.invoke('get-auto-launch'),
+  getPerfEnv: () => ipcRenderer.invoke('get-perf-env'),
+  startAnimationTrace: () => ipcRenderer.invoke('start-animation-trace'),
+  perfLogAppend: (text) => ipcRenderer.send('perf-log-append', text),
   setAutoLaunch: (enable) => ipcRenderer.invoke('set-auto-launch', enable),
   saveUpdateZipAndApply: (arrayBuffer) => ipcRenderer.invoke('save-update-zip-and-apply', arrayBuffer),
   openExternalUrl: (url) => ipcRenderer.send('open-external-url', url),

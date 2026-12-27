@@ -1,0 +1,278 @@
+/* Individual scale leaves the drag translation and rotation intact. */
+.memo-item-text.memo-glass-dragging {
+  animation: memo-glass-lift 360ms cubic-bezier(.2,.8,.25,1) both;
+}
+@keyframes memo-glass-lift {
+  0% { scale: 1; }
+  45% { scale: 1.045 .97; }
+  75% { scale: 1.018 1.025; }
+  100% { scale: 1.025 1.015; }
+}
+.memo-item-text.memo-glass-landing {
+  animation: memo-glass-settle 560ms ease-out both;
+}
+@keyframes memo-glass-settle {
+  0% { scale: 1.025 1.015; }
+  25% { scale: 1.04 .96; }
+  50% { scale: .985 1.025; }
+  75% { scale: 1.01 .99; }
+  100% { scale: 1; }
+}
+.memo-item-text::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(115deg, transparent 15%, rgba(125,180,235,.18) 28%, rgba(255,255,255,.7) 38%, rgba(170,215,255,.25) 48%, transparent 68%);
+  background-size: 240% 100%;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.65), inset 0 -1px 0 rgba(180,210,255,.32), 0 10px 24px rgba(25,50,90,.12);
+}
+.memo-item-text.memo-glass-dragging::before {
+  opacity: .9;
+  animation: memo-glass-flow 900ms ease-in-out infinite alternate;
+}
+@keyframes memo-glass-flow {
+  from { background-position: 100% 50%; transform: scale(.995, 1.008); }
+  to { background-position: 0% 50%; transform: scale(1.008, .995); }
+}
+.memo-item-text.memo-glass-landing::before {
+  animation: memo-glass-land 560ms ease-out both;
+}
+@keyframes memo-glass-land {
+  0% { opacity: .75; transform: scale(1.018, .975); background-position: 30% 50%; }
+  40% { opacity: .5; transform: scale(.99, 1.02); }
+  70% { opacity: .25; transform: scale(1.005, .995); }
+  100% { opacity: 0; transform: scale(1); background-position: 0% 50%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .memo-item-text.memo-glass-dragging,
+  .memo-item-text.memo-glass-landing { animation: none; scale: 1; }
+  .memo-item-text.memo-glass-dragging::before,
+  .memo-item-text.memo-glass-landing::before { animation: none; opacity: 0; }
+}
+
+/* Elastic feedback for discrete actions. Keep dragged surfaces and text stable. */
+.modal-overlay:not(.hide) :is(.modal-card, .options-modal-card) {
+  animation: elastic-panel-in 420ms both;
+  transform-origin: 50% 50%;
+}
+:is(.modal-card, .options-modal-card).modal-closing {
+  animation: elastic-panel-out 260ms cubic-bezier(0.4, 0, 0.2, 1) both !important;
+  pointer-events: none;
+}
+.modal-overlay.overlay-closing {
+  opacity: 0 !important;
+  transition: opacity 260ms ease !important;
+}
+@keyframes elastic-panel-in {
+  0% { opacity: 0; translate: 0 22px; scale: .91 .86; filter: blur(6px); animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1); }
+  55% { opacity: 1; translate: 0 -3px; scale: 1.018 1.015; filter: blur(0); animation-timing-function: ease-in-out; }
+  80% { translate: 0 1px; scale: .996 .995; animation-timing-function: ease-out; }
+  100% { opacity: 1; translate: 0 0; scale: 1; filter: blur(0); }
+}
+@keyframes elastic-panel-out {
+  0% { opacity: 1; translate: 0 0; scale: 1 1; filter: blur(0); }
+  35% { opacity: 0.95; translate: 0 2px; scale: 1.018 0.985; }
+  100% { opacity: 0; translate: 0 18px; scale: 0.91 0.85; filter: blur(5px); }
+}
+
+.event-card.liquid-created { animation: elastic-event-in 420ms both; }
+.event-card.event-card-snapping {
+  animation: event-magnet-snap 420ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  transform-origin: center center;
+  z-index: 15;
+}
+@keyframes event-magnet-snap {
+  0% {
+    scale: 1.05 0.94;
+    filter: brightness(1.22) contrast(1.05);
+    box-shadow: 0 8px 24px rgba(99, 102, 241, 0.35);
+  }
+  45% {
+    scale: 0.975 1.025;
+    filter: brightness(1.08);
+  }
+  75% {
+    scale: 1.01 0.995;
+  }
+  100% {
+    scale: 1 1;
+    filter: brightness(1) contrast(1);
+    box-shadow: none;
+  }
+}
+@keyframes elastic-event-in {
+  0% { opacity: .65; scale: .96 .92; animation-timing-function: ease-out; }
+  55% { opacity: 1; scale: 1.018 1.015; animation-timing-function: ease-in-out; }
+  75% { scale: .996 .995; animation-timing-function: ease-out; }
+  100% { opacity: 1; scale: 1; }
+}
+.memo-item.selected:not(.multi-selected):not(.edit-mode) .memo-tool-tray {
+  animation: elastic-tray-in 360ms both;
+}
+@keyframes elastic-tray-in {
+  0% { opacity: 0; scale: .96 .9; animation-timing-function: ease-out; }
+  60% { opacity: 1; scale: 1.01 1.035; animation-timing-function: ease-in-out; }
+  82% { scale: 1 .99; animation-timing-function: ease-out; }
+  100% { opacity: 1; scale: 1; }
+}
+/* Color choices are tiny: a brief pop makes the selection easier to notice. */
+.memo-color-dot.active { animation: elastic-choice 300ms; }
+@keyframes elastic-choice {
+  0% { scale: .85; }
+  60% { scale: 1.09; }
+  100% { scale: 1; }
+}
+.template-disclosure .disclosure-chevron {
+  transition: rotate 380ms cubic-bezier(.34,1.45,.45,1);
+}
+/* Scale is separate from the memo board's zoom transform. Never animate data geometry. */
+body.memo-interacting .memo-tool-tray,
+body.drag-active .event-card,
+body.resizing-active .event-card,
+.event-card.is-dragging-card { animation: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .modal-overlay:not(.hide) :is(.modal-card, .options-modal-card),
+  :is(.modal-card, .options-modal-card).modal-closing,
+  .event-card.liquid-created,
+  .event-card.event-card-snapping,
+  .memo-item.selected:not(.multi-selected):not(.edit-mode) .memo-tool-tray,
+  .memo-color-dot.active,
+  .toast-notification { animation: none !important; }
+  .template-disclosure .disclosure-chevron { transition: none !important; }
+}
+
+/* ============================================================
+   Liquid Glass Press & Spring Interaction (Squash & Stretch)
+   ============================================================ */
+:is(.btn, .icon-btn, .category-item, .template-card, .template-disclosure, .sidebar-footer button, .options-modal-body button, .nav-btn, .week-nav-btn) {
+  will-change: scale;
+  transform-origin: center center;
+  transition: scale 440ms cubic-bezier(0.34, 1.65, 0.45, 1),
+              filter 200ms ease,
+              background-color 200ms ease,
+              box-shadow 240ms ease;
+}
+
+:is(.btn, .icon-btn, .category-item, .template-card, .template-disclosure, .sidebar-footer button, .options-modal-body button, .nav-btn, .week-nav-btn):hover {
+  filter: brightness(1.06) contrast(1.02);
+}
+
+:is(.btn, .icon-btn, .category-item, .template-card, .template-disclosure, .sidebar-footer button, .options-modal-body button, .nav-btn, .week-nav-btn):active {
+  scale: 0.935 0.96;
+  filter: brightness(0.96) saturate(1.15);
+  transition: scale 90ms cubic-bezier(0.2, 0.8, 0.25, 1), filter 90ms ease;
+}
+
+/* 작은 아이콘 버튼(닫기, 삭제 등)은 좀 더 쫀득한 스쿼시 */
+:is(.icon-btn, .btn-delete-category):active {
+  scale: 0.88 0.92;
+}
+
+/* 카테고리 칩 선택 상태의 미세 젤리 펄스 */
+.category-item.active {
+  animation: liquid-chip-pop 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+@keyframes liquid-chip-pop {
+  0% { scale: 0.95 0.97; }
+  50% { scale: 1.035 0.985; }
+  80% { scale: 0.99 1.01; }
+  100% { scale: 1 1; }
+}
+
+/* ============================================================
+   Dynamic Island Liquid Capsule Toast Notification
+   ============================================================ */
+.toast-notification {
+  position: fixed;
+  top: 24px;
+  left: 50%;
+  transform: translate(-50%, 0);
+  z-index: 9999;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0.65rem 1.35rem;
+  border-radius: 999px; /* 유선형 알약 캡슐 */
+  background: rgba(13, 19, 36, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #f8fafc;
+  font-size: 0.86rem;
+  font-weight: 550;
+  letter-spacing: -0.01em;
+  box-shadow: 0 16px 40px rgba(0, 4, 16, 0.48), 
+              inset 0 1px 0 rgba(255, 255, 255, 0.32),
+              inset 0 -1px 0 rgba(0, 0, 0, 0.3);
+  backdrop-filter: blur(24px) saturate(140%);
+  -webkit-backdrop-filter: blur(24px) saturate(140%);
+  transform-origin: center top;
+  will-change: transform, scale, opacity;
+  animation: dynamic-capsule-in 480ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  pointer-events: auto;
+  user-select: none;
+}
+
+[data-theme-mode="light"] .toast-notification {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(90, 115, 160, 0.22);
+  color: #1e293b;
+  box-shadow: 0 16px 36px rgba(30, 45, 80, 0.14), 
+              inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.toast-notification.toast-leaving {
+  animation: dynamic-capsule-out 320ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+.toast-capsule-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #6366f1;
+  box-shadow: 0 0 10px #6366f1, 0 0 3px #818cf8;
+  flex-shrink: 0;
+  animation: liquid-dot-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes liquid-dot-pulse {
+  0%, 100% { scale: 1; opacity: 0.85; }
+  50% { scale: 1.35; opacity: 1; }
+}
+
+@keyframes dynamic-capsule-in {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -18px) scale(0.35, 0.7);
+    border-radius: 999px;
+  }
+  45% {
+    opacity: 1;
+    transform: translate(-50%, 5px) scale(1.06, 0.94);
+  }
+  75% {
+    transform: translate(-50%, -1px) scale(0.985, 1.015);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1, 1);
+    border-radius: 999px;
+  }
+}
+
+@keyframes dynamic-capsule-out {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1, 1);
+  }
+  40% {
+    opacity: 0.9;
+    transform: translate(-50%, 3px) scale(1.03, 0.96);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -24px) scale(0.45, 0.4);
+  }
+}
+

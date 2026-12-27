@@ -1,6 +1,9 @@
 // TimeFlow Planner - Main Logic
 
 // --- Constants & Config ---
+// 일정 카드용 시계 아이콘 (lucide 'clock'와 동일한 패스). 카드마다 lucide.createIcons()로
+// 문서 전체를 재스캔하지 않도록 정적 SVG로 삽입합니다.
+const CLOCK_ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-clock" style="width:10px;height:10px;flex-shrink:0;"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>';
 const START_HOUR = 0;
 const END_HOUR = 24; // 24:00 is midnight
 const TOTAL_HOURS = END_HOUR - START_HOUR;
@@ -78,7 +81,118 @@ document.addEventListener('DOMContentLoaded', () => {
 
 // Final save safety hook on close
 window.addEventListener('beforeunload', () => {
-  saveEventsToStorage();
+  saveEventsToStorage(true);
+});
+
+// --- 성능 진단 로거 (Ctrl+Shift+D 로 켜고 끔) ---
+// 켜져 있는 동안 50ms 이상 걸린 프레임(Long Animation Frame)을 원인 함수와 함께
+// exe 옆 perf_log.txt 에 기록합니다. 렉이 어디서 오는지 찾기 위한 용도.
+const PerfDiag = {
+  active: false,
+  observer: null,
+  rafId: null,
+  lastFrameTs: 0,
+  buffer: [],
+  flushTimer: null,
+
+  interactionLabel() {
+    const tags = [];
+    if (state.isDraggingCard) tags.push('cal-drag');
+    if (state.isResizing) tags.push('cal-resize');
+    if (state.isDragging) tags.push('cal-select');
+    if (state.isDraggingTemplate) tags.push('cal-template');
+    if (document.body.classList.contains('memo-interacting')) tags.push('memo-interact');
+    if (document.querySelector('.memo-item.is-moving')) tags.push('memo-move');
+    tags.push('view=' + state.activeView);
+    return tags.join(',');
+  },
+
+  write(line) {
+    this.buffer.push(`[${new Date().toISOString()}] ${line}`);
+    if (this.buffer.length > 200) this.buffer.splice(0, this.buffer.length - 200);
+    clearTimeout(this.flushTimer);
+    this.flushTimer = setTimeout(() => this.flush(), 500);
+  },
+
+  flush() {
+    if (this.buffer.length === 0) return;
+    const text = this.buffer.join('\n') + '\n';
+    this.buffer = [];
+    if (window.electronAPI && typeof window.electronAPI.perfLogAppend === 'function') {
+      window.electronAPI.perfLogAppend(text);
+    } else {
+      console.log(text);
+    }
+  },
+
+  async start() {
+    if (this.active) return;
+    this.active = true;
+
+    let env = null;
+    try {
+      if (window.electronAPI && window.electronAPI.getPerfEnv) env = await window.electronAPI.getPerfEnv();
+    } catch (e) {}
+    const imgCount = (state.memoItems || []).filter(m => m.type === 'image').length;
+    const imgEls = Array.from(document.querySelectorAll('.memo-item-image img'));
+    const bigImgs = imgEls.map(i => `${i.naturalWidth}x${i.naturalHeight}`).slice(0, 40).join(' ');
+    this.write('===== PERF DIAG START =====');
+    this.write(`env: ${JSON.stringify(env)}`);
+    this.write(`dpr=${window.devicePixelRatio} win=${window.innerWidth}x${window.innerHeight} events=${state.events.length} memos=${(state.memoItems||[]).length} images=${imgCount} zoom=${state.memoZoom}`);
+    this.write(`image natural sizes: ${bigImgs}`);
+    this.write(`localStorage: ${(() => { const out = []; try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); out.push(`${k}=${Math.round((localStorage.getItem(k) || '').length / 1024)}KB`); } } catch (e) {} return out.join(' '); })()} | logoIcon=${state.logoIcon ? Math.round(state.logoIcon.length / 1024) + 'KB' : 'none'}`);
+    this.write(`memory: ${performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) + 'MB used / ' + Math.round(performance.memory.jsHeapSizeLimit / 1048576) + 'MB limit' : 'n/a'}`);
+
+    // 1) Long Animation Frames (Chromium 123+): 어떤 스크립트/스타일/레이아웃이 프레임을 막았는지
+    try {
+      this.observer = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          if (entry.duration < 50) continue;
+          const scripts = (entry.scripts || []).map(sc =>
+            `${sc.invoker || sc.sourceFunctionName || '?'}${sc.sourceFunctionName ? '/' + sc.sourceFunctionName : ''}@${sc.sourceCharPosition || ''} dur=${Math.round(sc.duration)} fl=${Math.round(sc.forcedStyleAndLayoutDuration || 0)}`
+          ).join(' | ');
+          const render = entry.renderStart ? Math.round(entry.startTime + entry.duration - entry.renderStart) : 0;
+          const styleLayout = entry.styleAndLayoutStart ? Math.round(entry.startTime + entry.duration - entry.styleAndLayoutStart) : 0;
+          this.write(`LoAF dur=${Math.round(entry.duration)}ms blocking=${Math.round(entry.blockingDuration)}ms render=${render}ms styleLayout=${styleLayout}ms [${this.interactionLabel()}] scripts: ${scripts || '(none: 스크립트 아님 → 렌더링/GPU/외부 원인)'}`);
+        }
+      });
+      this.observer.observe({ type: 'long-animation-frame', buffered: false });
+    } catch (e) {
+      this.write('long-animation-frame 미지원: ' + e);
+    }
+
+    // 2) rAF 간격 감시: 스크립트가 아니라 컴포지터/GPU 쪽에서 막히는 경우도 잡기 위함
+    this.lastFrameTs = performance.now();
+    const tick = (ts) => {
+      if (!this.active) return;
+      const gap = ts - this.lastFrameTs;
+      if (gap > 80) this.write(`FRAME GAP ${Math.round(gap)}ms [${this.interactionLabel()}]`);
+      this.lastFrameTs = ts;
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+
+    showToast('성능 진단 기록 시작 (perf_log.txt). 다시 Ctrl+Shift+D 로 종료');
+  },
+
+  stop() {
+    if (!this.active) return;
+    this.active = false;
+    if (this.observer) { try { this.observer.disconnect(); } catch (e) {} this.observer = null; }
+    if (this.rafId) { cancelAnimationFrame(this.rafId); this.rafId = null; }
+    this.write('===== PERF DIAG STOP =====');
+    this.flush();
+    showToast('성능 진단 기록 종료. exe 옆 perf_log.txt 를 확인하세요.');
+  },
+
+  toggle() { this.active ? this.stop() : this.start(); }
+};
+
+window.addEventListener('keydown', (e) => {
+  if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'd') {
+    e.preventDefault();
+    PerfDiag.toggle();
+  }
 });
 
 // --- Date & Time Helper Functions ---
@@ -334,7 +448,12 @@ function loadEventsFromStorage() {
         }
         if (loaded.logoIcon) {
           state.logoIcon = loaded.logoIcon;
-          localStorage.setItem('ugul_calander_logo_icon', loaded.logoIcon);
+          if (loaded.logoIcon.length > 400000) {
+            // 예전 버전이 원본 해상도 그대로 저장한 로고 → 128px 로 1회 축소 후 재저장
+            migrateOversizedLogo(loaded.logoIcon);
+          } else {
+            try { localStorage.setItem('ugul_calander_logo_icon', loaded.logoIcon); } catch (e) {}
+          }
         }
         if (loaded.globalShortcut) {
           state.globalShortcut = loaded.globalShortcut;
@@ -371,7 +490,9 @@ function loadEventsFromStorage() {
   }
 
   const savedLogo = localStorage.getItem('ugul_calander_logo_icon');
-  if (savedLogo) {
+  if (savedLogo && savedLogo.length > 400000) {
+    migrateOversizedLogo(savedLogo);
+  } else if (savedLogo) {
     state.logoIcon = savedLogo;
   }
 
@@ -430,6 +551,8 @@ function loadEventsFromStorage() {
 let _saveStorageTimer = null;
 
 function saveEventsToStorage(immediate = false) {
+  // immediate === true : 앱 종료 등 지금 당장 디스크에 확정해야 하는 경우 (동기)
+  const sync = immediate === true;
   const performSave = () => {
     const customColorsStr = localStorage.getItem('ugul_calander_custom_colors');
     const theme = localStorage.getItem('ugul_calander_theme') || 'slate';
@@ -450,8 +573,15 @@ function saveEventsToStorage(immediate = false) {
       events: state.events
     };
 
-    if (window.electronAPI && typeof window.electronAPI.saveEvents === 'function') {
-      window.electronAPI.saveEvents(payload);
+    if (window.electronAPI) {
+      // 비동기 저장(기본): 디스크 I/O가 렌더러 프레임을 막지 않음. 종료 시에만 동기 저장으로 유실 방지.
+      if (sync && typeof window.electronAPI.saveEvents === 'function') {
+        window.electronAPI.saveEvents(payload);
+      } else if (typeof window.electronAPI.saveEventsAsync === 'function') {
+        window.electronAPI.saveEventsAsync(payload);
+      } else if (typeof window.electronAPI.saveEvents === 'function') {
+        window.electronAPI.saveEvents(payload);
+      }
     }
     localStorage.setItem('timeflow_events', JSON.stringify(state.events));
     updateSidebarStats();
@@ -554,7 +684,8 @@ function renderCurrentWeek() {
   const startDayStr = String(weekDates[0].getDate()).padStart(2, '0') + '일';
   const endDayStr = String(weekDates[6].getDate()).padStart(2, '0') + '일';
   
-  document.getElementById('current-month').textContent = startMonthStr;
+  const endMonthStr = weekDates[6].toLocaleDateString('ko-KR', { month: 'long' });
+  document.getElementById('current-month').textContent = startMonthStr === endMonthStr ? startMonthStr : `${startMonthStr} · ${endMonthStr}`;
   document.getElementById('current-week-range').textContent = `${startDayStr} - ${endDayStr}`;
 
   // Update calendar column headers
@@ -564,7 +695,8 @@ function renderCurrentWeek() {
   weekDates.forEach((date, idx) => {
     const headerCell = headerCells[idx];
     const dateLabel = headerCell.querySelector('.header-date');
-    dateLabel.textContent = `${date.getMonth() + 1}/${date.getDate()}`;
+    dateLabel.textContent = String(date.getDate());
+    headerCell.title = date.toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
     
     const dateStr = formatDateToString(date);
     headerCell.dataset.date = dateStr;
@@ -605,10 +737,18 @@ function renderCurrentWeek() {
 
   // Draw event cards for the current week
   renderEvents();
+  updateSidebarStats();
 }
+
+// Visual-only creation timestamps. Never persisted with calendar data.
+const liquidCreatedEvents = new Map();
 
 // Render schedule cards on the grid
 function renderEvents() {
+  window.monthCalendar?.refresh();
+  for (const [id, createdAt] of liquidCreatedEvents) {
+    if (performance.now() - createdAt > 1500) liquidCreatedEvents.delete(id);
+  }
   const overlayContainer = document.getElementById('events-overlay-container');
   overlayContainer.innerHTML = '';
 
@@ -686,7 +826,25 @@ function renderEvents() {
         // Create card element
         const card = document.createElement('div');
         card.className = `event-card ${event.category}`;
+        card.style.setProperty('--event-glass-color', getCategoryColor(event.category));
+        if (liquidCreatedEvents.delete(event.id)) {
+          card.classList.add('liquid-created');
+          const finishCreationShine = animationEvent => {
+            if (animationEvent.animationName !== 'liquid-sweep') return;
+            card.classList.remove('liquid-created');
+            card.removeEventListener('animationend', finishCreationShine);
+          };
+          card.addEventListener('animationend', finishCreationShine);
+        }
+        if (state.justDroppedEventId === event.id) {
+          card.classList.add('event-card-snapping');
+          state.justDroppedEventId = null;
+          card.addEventListener('animationend', () => {
+            card.classList.remove('event-card-snapping');
+          }, { once: true });
+        }
         card.setAttribute('draggable', 'true');
+        card.title = `${event.title}\n${event.startTime} - ${event.endTime}${event.description ? '\n' + event.description : ''}`;
         
         // 커스텀 카테고리인 경우만 동적 그라데이션 주입 (기존 4개 기본 카테고리의 오리지널 그라데이션과 100% 동일 규격)
         if (event.category && event.category.startsWith('custom_')) {
@@ -721,8 +879,8 @@ function renderEvents() {
           <div class="card-resize-handle-top"></div>
           <div class="event-card-title">${escapeHTML(event.title)}</div>
           <div class="event-card-time">
-            <i data-lucide="clock" style="width: 10px; height: 10px;"></i>
-            <span>${event.startTime} - ${event.endTime}</span>
+            ${CLOCK_ICON_SVG}
+            <span class="event-card-time-text">${event.startTime} - ${event.endTime}</span>
           </div>
           <div class="event-card-desc">${escapeHTML(event.description || '')}</div>
           <div class="card-resize-handle-bottom"></div>
@@ -767,6 +925,9 @@ function renderEvents() {
           state.resizingDayIdx = dayIdx;
           state.resizingStartSlot = startSlot;
           state.resizingEndSlot = endSlot;
+          state.resizingCardEl = card;
+          state.resizingLastSlot = null;
+          state.resizingPendingEvt = null;
 
           // Disable pointer events on all cards globally
           document.body.classList.add('resizing-active');
@@ -787,6 +948,9 @@ function renderEvents() {
           state.resizingDayIdx = dayIdx;
           state.resizingStartSlot = startSlot;
           state.resizingEndSlot = endSlot;
+          state.resizingCardEl = card;
+          state.resizingLastSlot = null;
+          state.resizingPendingEvt = null;
 
           // Disable pointer events on all cards globally
           document.body.classList.add('resizing-active');
@@ -825,15 +989,11 @@ function renderEvents() {
       });
     });
   });
-
-  // Re-initialize Lucide Icons on dynamic cards
-  if (typeof lucide !== 'undefined') {
-    lucide.createIcons();
-  }
 }
 
 // Update sidebar totals
 function updateSidebarStats() {
+  if (window.monthCalendar?.active) { window.monthCalendar.updateStats(); return; }
   const weekDatesStr = getCurrentWeekDates().map(d => formatDateToString(d));
   
   // Events in this week
@@ -854,6 +1014,10 @@ function updateSidebarStats() {
 // --- Event Handlers & Interactions ---
 
 function animateWeekTransition(direction, updateFn) {
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    updateFn();
+    return;
+  }
   const calendarWrapper = document.querySelector('.calendar-wrapper');
   if (!calendarWrapper) {
     updateFn();
@@ -878,10 +1042,21 @@ function animateWeekTransition(direction, updateFn) {
 }
 
 function setupEventListeners() {
+  const eventOverlay = document.getElementById('event-modal');
+  let pressedEventBackdrop = false;
+  eventOverlay.addEventListener('pointerdown', event => {
+    pressedEventBackdrop = event.button === 0 && event.target === eventOverlay;
+  });
+  eventOverlay.addEventListener('click', event => {
+    if (pressedEventBackdrop && event.target === eventOverlay) closeModal();
+    pressedEventBackdrop = false;
+  });
+  eventOverlay.addEventListener('pointercancel', () => { pressedEventBackdrop = false; });
   // Week Navigation
   const prevBtn = document.getElementById('prev-week-btn');
   if (prevBtn) {
     prevBtn.addEventListener('click', () => {
+      if (window.monthCalendar?.active) { window.monthCalendar.navigate(-1); return; }
       animateWeekTransition('prev', () => {
         state.currentWeekStart.setDate(state.currentWeekStart.getDate() - 7);
         renderCurrentWeek();
@@ -892,6 +1067,7 @@ function setupEventListeners() {
   const nextBtn = document.getElementById('next-week-btn');
   if (nextBtn) {
     nextBtn.addEventListener('click', () => {
+      if (window.monthCalendar?.active) { window.monthCalendar.navigate(1); return; }
       animateWeekTransition('next', () => {
         state.currentWeekStart.setDate(state.currentWeekStart.getDate() + 7);
         renderCurrentWeek();
@@ -902,6 +1078,7 @@ function setupEventListeners() {
   const todayBtn = document.getElementById('today-btn');
   if (todayBtn) {
     todayBtn.addEventListener('click', () => {
+      if (window.monthCalendar?.active) { window.monthCalendar.today(); return; }
       const oldStart = new Date(state.currentWeekStart);
       const todayStart = getMonday(new Date());
       if (oldStart.getTime() === todayStart.getTime()) return;
@@ -1058,6 +1235,7 @@ function setupEventListeners() {
     };
 
     state.events.push(newEvent);
+    liquidCreatedEvents.set(newEvent.id, performance.now());
     pushToUndoStack({
       type: 'create',
       event: { ...newEvent }
@@ -1163,16 +1341,13 @@ function setupEventListeners() {
   });
 
   // Track mouse pointer position over calendar grid cells (dayIdx & slotIdx)
-  window.addEventListener('mousemove', (e) => {
-    if (state.activeView === 'calendar') {
-      const element = document.elementFromPoint(e.clientX, e.clientY);
-      if (element) {
-        const cell = element.closest('.slot-cell');
-        if (cell) {
-          state.lastGridDayIdx = parseInt(cell.dataset.dayIdx);
-          state.lastGridSlotIdx = parseInt(cell.dataset.slotIdx);
-        }
-      }
+  // mouseover 는 커서 아래 요소가 바뀔 때만 발생하므로, 매 mousemove 마다 elementFromPoint 로
+  // 히트테스트하던 비용이 사라집니다.
+  gridContainer.addEventListener('mouseover', (e) => {
+    const cell = e.target.closest('.slot-cell');
+    if (cell) {
+      state.lastGridDayIdx = parseInt(cell.dataset.dayIdx);
+      state.lastGridSlotIdx = parseInt(cell.dataset.slotIdx);
     }
   });
 
@@ -1257,6 +1432,7 @@ function setupEventListeners() {
           };
 
           state.events.push(newEvent);
+          liquidCreatedEvents.set(newEvent.id, performance.now());
           state.selectedEventId = newEvent.id;
 
           pushToUndoStack({
@@ -1351,22 +1527,8 @@ function setupEventListeners() {
     });
   }
 
-  if (logoImageInput) {
-    logoImageInput.addEventListener('change', (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-
-      const reader = new FileReader();
-      reader.onload = (evt) => {
-        state.logoIcon = evt.target.result;
-        localStorage.setItem('ugul_calander_logo_icon', state.logoIcon);
-        saveEventsToStorage();
-        renderLogoIcon();
-        showToast('로고 아이콘이 성공적으로 변경되었습니다.');
-      };
-      reader.readAsDataURL(file);
-    });
-  }
+  // (예전 원본 그대로 저장하던 change 핸들러는 제거됨 — initAppTitleAndLogo 의 128px 압축 핸들러가 담당.
+  //  원본 이미지를 base64 로 state.logoIcon 에 넣으면 events.json 과 매 저장 페이로드가 수십 MB 가 되어 렉의 주원인이 됨)
 
   if (btnResetLogo) {
     btnResetLogo.addEventListener('click', () => {
@@ -1456,6 +1618,7 @@ function applyTemplateToGrid(dayIdx, slotIdx) {
   };
 
   state.events.push(newEvent);
+  liquidCreatedEvents.set(newEvent.id, performance.now());
   pushToUndoStack({
     type: 'create',
     event: { ...newEvent }
@@ -1469,6 +1632,8 @@ function applyTemplateToGrid(dayIdx, slotIdx) {
 
 function openCreateModal(dateStr, startStr, endStr) {
   state.editingEventId = null;
+  document.getElementById('event-title').required = !window.monthCalendar?.active;
+  document.getElementById('event-title').placeholder = window.monthCalendar?.active ? '비워두면 새로운 일정으로 저장됩니다' : '예: 디자인 회의, 알고리즘 공부';
 
   document.getElementById('modal-title-text').textContent = '새 일정 추가';
   document.getElementById('event-id').value = '';
@@ -1495,6 +1660,8 @@ function openCreateModal(dateStr, startStr, endStr) {
 
 function openEditModal(event) {
   state.editingEventId = event.id;
+  document.getElementById('event-title').required = true;
+  document.getElementById('event-title').placeholder = '예: 디자인 회의, 알고리즘 공부';
 
   document.getElementById('modal-title-text').textContent = '일정 수정';
   document.getElementById('event-id').value = event.id;
@@ -1515,9 +1682,27 @@ function openEditModal(event) {
   document.getElementById('event-modal').classList.remove('hide');
 }
 
+function dismissModalWithBloom(modalEl, onClosed = null) {
+  if (!modalEl || modalEl.classList.contains('hide') || modalEl._closing) return;
+  modalEl._closing = true;
+  const card = modalEl.querySelector('.modal-card, .options-modal-card');
+  if (card) card.classList.add('modal-closing');
+  modalEl.classList.add('overlay-closing');
+
+  setTimeout(() => {
+    modalEl.classList.add('hide');
+    modalEl.classList.remove('overlay-closing');
+    if (card) card.classList.remove('modal-closing');
+    modalEl._closing = false;
+    if (typeof onClosed === 'function') onClosed();
+  }, 240);
+}
+
 function closeModal() {
-  document.getElementById('event-modal').classList.add('hide');
-  state.editingEventId = null;
+  const modal = document.getElementById('event-modal');
+  dismissModalWithBloom(modal, () => {
+    state.editingEventId = null;
+  });
 }
 
 // Submit handler for creating/editing event
@@ -1526,7 +1711,7 @@ function saveEventForm(e) {
 
   const id = document.getElementById('event-id').value;
   const day = document.getElementById('event-day').value;
-  const title = document.getElementById('event-title').value.trim();
+  const title = document.getElementById('event-title').value.trim() || (!id && window.monthCalendar?.active ? '새로운 일정' : '');
   const startTime = document.getElementById('event-start-time').value;
   const endTime = document.getElementById('event-end-time').value;
   const categoryEl = document.querySelector('input[name="event-category"]:checked');
@@ -1572,6 +1757,7 @@ function saveEventForm(e) {
       alarmMinutesBefore
     };
     state.events.push(newEvent);
+    liquidCreatedEvents.set(newEvent.id, performance.now());
     
     pushToUndoStack({
       type: 'create',
@@ -1609,7 +1795,14 @@ function deleteCurrentEvent() {
 function triggerUndo() {
   if (state.undoStack && state.undoStack.length > 0) {
     const action = state.undoStack.pop();
-    if (action.type === 'delete') {
+    if (action.type === 'reschedule') {
+      const event = state.events.find(item => item.id === action.id);
+      if (event) {
+        event.day = action.previousDay;
+        saveEventsToStorage();
+        renderEvents();
+      }
+    } else if (action.type === 'delete') {
       state.events.push(action.event);
       saveEventsToStorage();
       renderEvents();
@@ -1641,40 +1834,41 @@ function pushToUndoStack(action) {
 function showToast(message, isUndo = false) {
   // Remove existing toast if any
   const existing = document.querySelector('.toast-notification');
-  if (existing) existing.remove();
+  if (existing) {
+    existing.classList.add('toast-leaving');
+    setTimeout(() => existing.remove(), 250);
+  }
 
   const toast = document.createElement('div');
   toast.className = 'toast-notification';
-  
-  if (isUndo) {
-    toast.innerHTML = `${message} <span class="undo-btn" style="text-decoration: underline; color: #c7d2fe; font-weight: 600; cursor: pointer; margin-left: 10px; pointer-events: auto;">되돌리기</span>`;
-  } else {
-    toast.textContent = message;
-  }
+  toast.setAttribute('role', 'status');
+  toast.setAttribute('aria-live', 'polite');
 
-  // Add styles dynamically to keep stylesheet clean
-  Object.assign(toast.style, {
-    position: 'fixed',
-    bottom: '24px',
-    right: '24px',
-    background: 'rgba(10, 15, 28, 0.65)',
-    border: '1px solid rgba(255, 255, 255, 0.12)',
-    color: '#fff',
-    padding: '0.8rem 1.2rem',
-    borderRadius: '10px',
-    fontSize: '0.85rem',
-    fontWeight: '500',
-    boxShadow: '0 12px 32px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.1)',
-    zIndex: '2000',
-    transform: 'translateY(100px)',
-    opacity: '0',
-    transition: 'transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.3s ease',
-    pointerEvents: isUndo ? 'auto' : 'none', // Allow clicking the toast if it has an undo button
-    backdropFilter: 'blur(16px)',
-    webkitBackdropFilter: 'blur(16px)'
-  });
+  // Dynamic Island liquid indicator pulse dot
+  const dot = document.createElement('span');
+  dot.className = 'toast-capsule-dot';
+  dot.setAttribute('aria-hidden', 'true');
+  toast.appendChild(dot);
+
+  const textWrap = document.createElement('span');
+  textWrap.className = 'toast-text';
+  if (isUndo) {
+    textWrap.innerHTML = `${escapeHTML(message)} <span class="undo-btn" style="text-decoration: underline; color: #a5b4fc; font-weight: 650; cursor: pointer; margin-left: 8px; pointer-events: auto;">되돌리기</span>`;
+  } else {
+    textWrap.textContent = message;
+  }
+  toast.appendChild(textWrap);
 
   document.body.appendChild(toast);
+
+  const dismiss = () => {
+    if (!toast.parentNode || toast._dismissing) return;
+    toast._dismissing = true;
+    toast.classList.add('toast-leaving');
+    setTimeout(() => {
+      if (toast.parentNode) toast.remove();
+    }, 320);
+  };
 
   if (isUndo) {
     const undoBtn = toast.querySelector('.undo-btn');
@@ -1682,26 +1876,13 @@ function showToast(message, isUndo = false) {
       undoBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         triggerUndo();
+        dismiss();
       });
     }
   }
 
-  // Trigger animation frame
-  requestAnimationFrame(() => {
-    toast.style.transform = 'translateY(0)';
-    toast.style.opacity = '1';
-  });
-
-  // Fade out and remove
-  setTimeout(() => {
-    if (toast.parentNode) {
-      toast.style.transform = 'translateY(20px)';
-      toast.style.opacity = '0';
-      setTimeout(() => {
-        if (toast.parentNode) toast.remove();
-      }, 300);
-    }
-  }, 4500); // Give enough time to click Undo
+  // Auto dismiss after 4 seconds
+  setTimeout(dismiss, isUndo ? 5000 : 3800);
 }
 
 // HTML XSS escaping helper
@@ -1719,40 +1900,90 @@ function escapeHTML(str) {
 
 // --- Drag and Resize Helper Functions ---
 
+// 캘린더 격자 기하 정보: elementFromPoint(히트테스트) 대신 좌표 계산으로 셀을 구합니다.
+// (1,000개가 넘는 .slot-cell 을 매 mousemove 마다 히트테스트하는 비용 제거)
+function getGridGeometry() {
+  const wrapper = document.getElementById('day-columns-wrapper');
+  if (!wrapper) return null;
+  const rect = wrapper.getBoundingClientRect();
+  if (rect.width === 0) return null;
+  return {
+    rect,
+    colWidth: rect.width / 7,
+    totalSlots: TOTAL_HOURS * SLOTS_PER_HOUR
+  };
+}
+
+// 화면 좌표 -> { dayIdx, slotIdx } (격자 밖이면 null)
+function pointToGridCell(clientX, clientY, geom) {
+  const g = geom || getGridGeometry();
+  if (!g) return null;
+  const { rect, colWidth, totalSlots } = g;
+  if (clientX < rect.left || clientX >= rect.right || clientY < rect.top || clientY >= rect.bottom) return null;
+  const dayIdx = Math.min(6, Math.max(0, Math.floor((clientX - rect.left) / colWidth)));
+  const slotIdx = Math.min(totalSlots - 1, Math.max(0, Math.floor((clientY - rect.top) / SLOT_HEIGHT)));
+  return { dayIdx, slotIdx };
+}
+
+// mousemove 는 마우스 폴링 주기(최대 1000Hz)로 들어오므로, 프레임당 한 번만 처리합니다.
 function handleResizeMouseMove(e) {
   if (!state.isResizing) return;
+  state.resizingPendingEvt = e;
+  if (state.resizingRafId) return;
+  state.resizingRafId = requestAnimationFrame(() => {
+    state.resizingRafId = null;
+    const evt = state.resizingPendingEvt;
+    state.resizingPendingEvt = null;
+    if (evt) applyResizeFromPointer(evt);
+  });
+}
 
-  const element = document.elementFromPoint(e.clientX, e.clientY);
-  if (!element) return;
+function applyResizeFromPointer(e) {
+  if (!state.isResizing) return;
 
-  const cell = element.closest('.slot-cell');
-  if (!cell) return;
+  const geom = getGridGeometry();
+  if (!geom) return;
 
-  const dayIdx = parseInt(cell.dataset.dayIdx);
-  const slotIdx = parseInt(cell.dataset.slotIdx);
+  // 같은 요일 컬럼 안에서만 세로 리사이즈 (X 좌표는 무시하고 Y 만 사용)
+  const totalSlots = geom.totalSlots;
+  const slotIdx = Math.min(totalSlots - 1, Math.max(0, Math.floor((e.clientY - geom.rect.top) / SLOT_HEIGHT)));
+  if (slotIdx === state.resizingLastSlot) return;
+  state.resizingLastSlot = slotIdx;
 
-  // Only resize within the same day column
-  if (dayIdx === state.resizingDayIdx) {
-    const event = state.events.find(evt => evt.id === state.resizingEventId);
-    if (!event) return;
+  const event = state.events.find(evt => evt.id === state.resizingEventId);
+  if (!event) return;
 
-    if (state.resizingMode === 'bottom') {
-      const startSlot = state.resizingStartSlot;
-      // New duration must be at least 1 slot (10 mins)
-      if (slotIdx >= startSlot) {
-        const newEndSlot = slotIdx + 1;
-        event.endTime = slotIndexToTime(newEndSlot);
-        renderEvents(); // Refresh rendering
-      }
-    } else if (state.resizingMode === 'top') {
-      const endSlot = state.resizingEndSlot;
-      // New start slot must be before the end slot
-      if (slotIdx < endSlot) {
-        event.startTime = slotIndexToTime(slotIdx);
-        renderEvents(); // Refresh rendering
-      }
+  let changed = false;
+  if (state.resizingMode === 'bottom') {
+    const startSlot = state.resizingStartSlot;
+    if (slotIdx >= startSlot) {
+      const newEndSlot = slotIdx + 1;
+      const newEnd = slotIndexToTime(newEndSlot);
+      if (event.endTime !== newEnd) { event.endTime = newEnd; changed = true; }
+    }
+  } else if (state.resizingMode === 'top') {
+    const endSlot = state.resizingEndSlot;
+    if (slotIdx < endSlot) {
+      const newStart = slotIndexToTime(slotIdx);
+      if (event.startTime !== newStart) { event.startTime = newStart; changed = true; }
     }
   }
+
+  // 전체 재렌더 대신 리사이즈 중인 카드 하나만 제자리에서 갱신
+  if (changed) updateCardGeometryInPlace(state.resizingCardEl, event);
+}
+
+// 카드 DOM 을 새로 만들지 않고 top/height/시간 텍스트만 갱신
+function updateCardGeometryInPlace(card, event) {
+  if (!card || !event) return;
+  const startSlot = timeToSlotIndex(event.startTime);
+  const endSlot = timeToSlotIndex(event.endTime);
+  const durationSlots = endSlot - startSlot;
+  card.style.top = `${startSlot * SLOT_HEIGHT}px`;
+  card.style.height = `${durationSlots * SLOT_HEIGHT}px`;
+  card.classList.toggle('mini-card', durationSlots < 3);
+  const timeText = card.querySelector('.event-card-time-text');
+  if (timeText) timeText.textContent = `${event.startTime} - ${event.endTime}`;
 }
 
 function handleResizeMouseUp() {
@@ -1761,10 +1992,19 @@ function handleResizeMouseUp() {
     state.resizingEventId = null;
     state.resizingMode = null;
     state.resizingEndSlot = null;
+    state.resizingCardEl = null;
+    state.resizingLastSlot = null;
+    state.resizingPendingEvt = null;
+    if (state.resizingRafId) {
+      cancelAnimationFrame(state.resizingRafId);
+      state.resizingRafId = null;
+    }
 
     // Restore pointer events globally
     document.body.classList.remove('resizing-active');
 
+    // 겹침 레이아웃(서브 컬럼) 재계산은 마우스를 놓을 때 한 번만
+    renderEvents();
     saveEventsToStorage();
     updateSidebarStats();
 
@@ -1786,7 +2026,7 @@ function handleCardDragMouseMove(e) {
     const dx = e.clientX - state.dragStartMouseX;
     const dy = e.clientY - state.dragStartMouseY;
     const distance = Math.sqrt(dx*dx + dy*dy);
-    
+
     if (distance >= 5) {
       state.isDraggingCard = true;
       card.classList.add('is-dragging-card');
@@ -1795,42 +2035,84 @@ function handleCardDragMouseMove(e) {
       const rect = card.getBoundingClientRect();
       state.draggedCardWidth = rect.width;
       state.draggedCardHeight = rect.height;
+      state.dragLastTarget = null;
+      state.dragGeom = getGridGeometry();
 
-      // Style card for floating drag
+      // Style card for floating drag.
+      // 위치는 left/top 대신 transform 으로 옮겨서 매 프레임 레이아웃을 다시 하지 않고
+      // 컴포지터에서만 이동하도록 합니다. (transition 은 반드시 꺼야 bounce 애니메이션이 안 붙음)
+      card.style.transition = 'none';
       card.style.position = 'fixed';
+      card.style.left = '0px';
+      card.style.top = '0px';
       card.style.zIndex = '2000';
       card.style.width = `${rect.width}px`;
       card.style.height = `${rect.height}px`;
       card.style.opacity = '0.85';
-      card.style.transform = 'scale(1.03)';
       card.style.boxShadow = '0 15px 30px rgba(0,0,0,0.35)';
       card.style.cursor = 'grabbing';
+      card.style.willChange = 'transform';
+      card.style.transformOrigin = 'center center';
 
       // Move it to document.body to prevent containing block offset errors (e.g. from backdrop-filters or scrolls)
       document.body.appendChild(card);
     }
   }
 
-  // If currently dragging, update coordinates and dropzone highlight
+  // If currently dragging, update coordinates and dropzone highlight (once per frame)
   if (state.isDraggingCard) {
-    const cardX = e.clientX - state.dragOffsetX;
-    const cardY = e.clientY - state.dragOffsetY;
+    state.dragPendingEvt = e;
+    if (state.dragRafId) return;
+    state.dragRafId = requestAnimationFrame(() => {
+      state.dragRafId = null;
+      const evt = state.dragPendingEvt;
+      state.dragPendingEvt = null;
+      if (evt) applyCardDragFrame(evt);
+    });
+  }
+}
 
-    card.style.left = `${cardX}px`;
-    card.style.top = `${cardY}px`;
+function applyCardDragFrame(e) {
+  const card = state.draggedCardEl;
+  if (!card || !state.isDraggingCard) return;
 
-    // Locate the cell directly under the card's top edge (horizontal center, 10px down from top)
-    const targetX = cardX + (state.draggedCardWidth / 2);
-    const targetY = cardY + 10;
+  const cardX = e.clientX - state.dragOffsetX;
+  const cardY = e.clientY - state.dragOffsetY;
 
-    const element = document.elementFromPoint(targetX, targetY);
-    const cell = element ? element.closest('.slot-cell') : null;
-    
-    if (cell) {
-      highlightDropZone(cell, state.draggedEventDuration);
-    } else {
-      clearDropZoneHighlights();
+  // 점성 모멘텀 (Velocity-based tilt & squash/stretch) 계산
+  const prevX = state.dragCardX !== undefined ? state.dragCardX : cardX;
+  const prevY = state.dragCardY !== undefined ? state.dragCardY : cardY;
+  const vx = cardX - prevX;
+  const vy = cardY - prevY;
+
+  state.dragCardX = cardX;
+  state.dragCardY = cardY;
+
+  // 좌우 속도에 따른 미세한 틸트 (-3.5deg ~ +3.5deg)
+  const tilt = Math.max(-3.5, Math.min(3.5, vx * 0.16));
+  // 상하 속도에 따른 세로 인장 및 가로 수축 (부피 보존 젤리 효과)
+  const stretchY = Math.min(1.055, 1.025 + Math.abs(vy) * 0.0016);
+  const squashX = Math.max(0.975, 1.025 - Math.abs(vy) * 0.0008);
+
+  card.style.transform = `translate3d(${cardX}px, ${cardY}px, 0) rotate(${tilt}deg) scale(${squashX}, ${stretchY})`;
+
+  // Locate the cell directly under the card's top edge (horizontal center, 10px down from top)
+  const targetX = cardX + (state.draggedCardWidth / 2);
+  const targetY = cardY + 10;
+
+  // 스크롤 등으로 격자 위치가 바뀔 수 있으므로 프레임마다 갱신 (레이아웃이 깨끗하면 매우 저렴)
+  state.dragGeom = getGridGeometry();
+  const cell = pointToGridCell(targetX, targetY, state.dragGeom);
+
+  const last = state.dragLastTarget;
+  if (cell) {
+    if (!last || last.dayIdx !== cell.dayIdx || last.slotIdx !== cell.slotIdx) {
+      state.dragLastTarget = cell;
+      highlightDropZone(cell.dayIdx, cell.slotIdx, state.draggedEventDuration);
     }
+  } else if (last) {
+    state.dragLastTarget = null;
+    clearDropZoneHighlights();
   }
 }
 
@@ -1844,29 +2126,32 @@ function handleCardDragMouseUp(e) {
   state.isMouseDownOnCard = false;
   state.isDraggingCard = false;
 
+  if (state.dragRafId) {
+    cancelAnimationFrame(state.dragRafId);
+    state.dragRafId = null;
+  }
+  // 아직 반영 안 된 마지막 마우스 위치가 있으면 드롭 대상 계산에 사용
+  if (wasDragging && state.dragPendingEvt) {
+    const evt = state.dragPendingEvt;
+    state.dragPendingEvt = null;
+    state.dragCardX = evt.clientX - state.dragOffsetX;
+    state.dragCardY = evt.clientY - state.dragOffsetY;
+  }
+
   if (wasDragging) {
     document.body.classList.remove('drag-active');
     clearDropZoneHighlights();
 
-    // Use the card's top-left coordinates to find the drop cell
     const card = state.draggedCardEl;
-    const cardX = parseFloat(card.style.left);
-    const cardY = parseFloat(card.style.top);
-    
-    const targetX = cardX + (state.draggedCardWidth / 2);
-    const targetY = cardY + 10;
+    const targetX = state.dragCardX + (state.draggedCardWidth / 2);
+    const targetY = state.dragCardY + 10;
 
-    const element = document.elementFromPoint(targetX, targetY);
+    const cell = pointToGridCell(targetX, targetY);
     let dropped = false;
 
-    if (element) {
-      const cell = element.closest('.slot-cell');
-      if (cell) {
-        const dayIdx = parseInt(cell.dataset.dayIdx);
-        const slotIdx = parseInt(cell.dataset.slotIdx);
-        moveEventToSlot(state.draggedEventId, dayIdx, slotIdx);
-        dropped = true;
-      }
+    if (cell) {
+      moveEventToSlot(state.draggedEventId, cell.dayIdx, cell.slotIdx);
+      dropped = true;
     }
 
     // Remove the dragged card from document.body
@@ -1888,21 +2173,25 @@ function handleCardDragMouseUp(e) {
 
   state.draggedEventId = null;
   state.draggedCardEl = null;
+  state.dragLastTarget = null;
+  state.dragGeom = null;
 }
 
-function highlightDropZone(cell, duration) {
-  clearDropZoneHighlights();
-  if (!cell) return;
+// 현재 하이라이트된 셀만 기억해 두고 그 셀들만 해제합니다.
+// (이전에는 매 mousemove 마다 1,000개 이상의 .slot-cell 을 전부 순회하며 클래스를 제거했음)
+let _highlightedDropCells = [];
 
-  const dayIdx = parseInt(cell.dataset.dayIdx);
-  const startSlot = parseInt(cell.dataset.slotIdx);
+function highlightDropZone(dayIdx, startSlot, duration) {
+  clearDropZoneHighlights();
+  if (dayIdx === null || dayIdx === undefined) return;
 
   // Find day column container element
-  const dayCol = document.querySelector(`.day-column[data-day-idx="${dayIdx}"]`);
+  const wrapper = document.getElementById('day-columns-wrapper');
+  const dayCol = wrapper ? wrapper.children[dayIdx] : null;
   if (!dayCol) return;
 
   const totalSlots = TOTAL_HOURS * SLOTS_PER_HOUR;
-  
+
   // Shift highlighted area up if it exceeds day boundary
   let highlightStart = startSlot;
   if (startSlot + duration > totalSlots) {
@@ -1910,16 +2199,18 @@ function highlightDropZone(cell, duration) {
   }
 
   for (let i = 0; i < duration; i++) {
-    const targetSlotIdx = highlightStart + i;
-    const targetCell = dayCol.children[targetSlotIdx];
+    const targetCell = dayCol.children[highlightStart + i];
     if (targetCell) {
       targetCell.classList.add('drag-over-target');
+      _highlightedDropCells.push(targetCell);
     }
   }
 }
 
 function clearDropZoneHighlights() {
-  document.querySelectorAll('.slot-cell').forEach(el => el.classList.remove('drag-over-target'));
+  if (_highlightedDropCells.length === 0) return;
+  for (const el of _highlightedDropCells) el.classList.remove('drag-over-target');
+  _highlightedDropCells = [];
 }
 
 function moveEventToSlot(eventId, dayIdx, slotIdx) {
@@ -1946,6 +2237,7 @@ function moveEventToSlot(eventId, dayIdx, slotIdx) {
   event.startTime = slotIndexToTime(finalStartSlot);
   event.endTime = slotIndexToTime(finalEndSlot);
 
+  state.justDroppedEventId = event.id; // renderEvents 에서 드롭 스냅 모션 재생
   saveEventsToStorage();
   renderEvents();
   showToast('일정 위치가 변경되었습니다.');
@@ -1999,6 +2291,10 @@ function handleTemplateDragMouseMove(e) {
       const floatCard = document.createElement('div');
       floatCard.className = `event-card ${data.category} floating-template-ghost`;
       floatCard.style.position = 'fixed';
+      floatCard.style.left = '0px';
+      floatCard.style.top = '0px';
+      floatCard.style.transition = 'none';
+      floatCard.style.willChange = 'transform';
       floatCard.style.zIndex = '2000';
       floatCard.style.width = '150px';
       floatCard.style.height = `${durationSlots * SLOT_HEIGHT}px`;
@@ -2027,18 +2323,25 @@ function handleTemplateDragMouseMove(e) {
     const cardX = e.clientX - state.dragOffsetX;
     const cardY = e.clientY - state.dragOffsetY;
 
-    card.style.left = `${cardX}px`;
-    card.style.top = `${cardY}px`;
+    card.style.transform = `translate3d(${cardX}px, ${cardY}px, 0)`;
+
+    if (window.monthCalendar?.active) {
+      window.monthCalendar.previewTemplate(e.clientX, e.clientY);
+      return;
+    }
 
     const targetX = cardX + (state.draggedCardWidth / 2);
     const targetY = cardY + 10;
 
-    const element = document.elementFromPoint(targetX, targetY);
-    const cell = element ? element.closest('.slot-cell') : null;
-
+    const cell = pointToGridCell(targetX, targetY);
+    const last = state.dragLastTarget;
     if (cell) {
-      highlightDropZone(cell, state.draggedEventDuration);
-    } else {
+      if (!last || last.dayIdx !== cell.dayIdx || last.slotIdx !== cell.slotIdx) {
+        state.dragLastTarget = cell;
+        highlightDropZone(cell.dayIdx, cell.slotIdx, state.draggedEventDuration);
+      }
+    } else if (last) {
+      state.dragLastTarget = null;
       clearDropZoneHighlights();
     }
   }
@@ -2069,14 +2372,22 @@ function handleTemplateDragMouseUp(e) {
     const targetX = cardX + (state.draggedCardWidth / 2);
     const targetY = cardY + 10;
 
-    const element = document.elementFromPoint(targetX, targetY);
+    if (window.monthCalendar?.active) {
+      window.monthCalendar.dropTemplate(e.clientX, e.clientY, state.templateDragData);
+      state.templateDragData = null;
+      state.draggedCardEl = null;
+      state.dragLastTarget = null;
+      return;
+    }
+    const gridCell = pointToGridCell(targetX, targetY);
     let dropped = false;
+    state.dragLastTarget = null;
 
-    if (element) {
-      const cell = element.closest('.slot-cell');
+    if (gridCell) {
+      const cell = gridCell;
       if (cell) {
-        const dayIdx = parseInt(cell.dataset.dayIdx);
-        const slotIdx = parseInt(cell.dataset.slotIdx);
+        const dayIdx = cell.dayIdx;
+        const slotIdx = cell.slotIdx;
         
         const data = state.templateDragData;
         const durationSlots = data.durationMins / SLOT_DURATION_MINS;
@@ -2103,6 +2414,7 @@ function handleTemplateDragMouseUp(e) {
         };
 
         state.events.push(newEvent);
+        liquidCreatedEvents.set(newEvent.id, performance.now());
         
         pushToUndoStack({
           type: 'create',
@@ -2397,7 +2709,7 @@ function initAppTitleAndLogo() {
   const logoImageInput = document.getElementById('logo-image-input');
   const logoIconBox = document.getElementById('logo-icon-box');
 
-  const savedLogo = localStorage.getItem('ugul_calander_custom_logo');
+  const savedLogo = localStorage.getItem('ugul_calander_custom_logo') || (state.logoIcon && state.logoIcon.length < 400000 ? state.logoIcon : null);
   const applyLogo = (src) => {
     // 사이드바 전체 배경에 이미지가 깔리지 않도록 배경 이미지 완전 제거!
     const sidebar = document.querySelector('.sidebar');
@@ -2426,6 +2738,9 @@ function initAppTitleAndLogo() {
     logoWrapper.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       localStorage.removeItem('ugul_calander_custom_logo');
+      localStorage.removeItem('ugul_calander_logo_icon');
+      state.logoIcon = null;
+      saveEventsToStorage();
       applyLogo(null);
       showToast('로고 아이콘이 기본값으로 초기화되었습니다.');
     });
@@ -2438,9 +2753,12 @@ function initAppTitleAndLogo() {
         const compressedDataUrl = await resizeLogoImage(file, 128);
         try {
           localStorage.setItem('ugul_calander_custom_logo', compressedDataUrl);
+          localStorage.setItem('ugul_calander_logo_icon', compressedDataUrl);
         } catch (storageErr) {
           console.warn("Storage Quota Fallback:", storageErr);
         }
+        state.logoIcon = compressedDataUrl;
+        saveEventsToStorage();
         applyLogo(compressedDataUrl);
         showToast('로고 아이콘이 성공적으로 변경되었습니다.', true);
       } catch (err) {
@@ -2448,6 +2766,47 @@ function initAppTitleAndLogo() {
         console.error(err);
       }
     });
+  }
+}
+
+// data URL → 128px 정사각 크롭 data URL (기존 대용량 로고 마이그레이션용)
+function shrinkLogoDataUrl(dataUrl, maxSize = 128) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = maxSize;
+      canvas.height = maxSize;
+      const ctx = canvas.getContext('2d');
+      const minDim = Math.min(img.width, img.height);
+      const sx = (img.width - minDim) / 2;
+      const sy = (img.height - minDim) / 2;
+      ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, maxSize, maxSize);
+      resolve(canvas.toDataURL('image/png', 0.9));
+    };
+    img.onerror = () => reject(new Error('이미지 로드 실패'));
+    img.src = dataUrl;
+  });
+}
+
+async function migrateOversizedLogo(bigDataUrl) {
+  try {
+    const small = await shrinkLogoDataUrl(bigDataUrl, 128);
+    state.logoIcon = small;
+    try {
+      localStorage.setItem('ugul_calander_logo_icon', small);
+      if (!localStorage.getItem('ugul_calander_custom_logo')) {
+        localStorage.setItem('ugul_calander_custom_logo', small);
+      }
+    } catch (e) {}
+    const box = document.getElementById('logo-icon-box');
+    if (box) box.innerHTML = `<img src="${small}" alt="Logo">`;
+    saveEventsToStorage();
+    console.log(`[logo] oversized logo migrated: ${Math.round(bigDataUrl.length / 1024)}KB -> ${Math.round(small.length / 1024)}KB`);
+  } catch (e) {
+    console.warn('logo migration failed', e);
+    // 축소 실패 시에도 매 저장마다 수십 MB 를 쓰지 않도록 파일 저장 페이로드에서 제외
+    state.logoIcon = null;
   }
 }
 
@@ -2804,7 +3163,6 @@ function initViewSlider() {
     btnGotoMemo.addEventListener('click', () => {
       viewSlider.classList.add('show-memo');
       state.activeView = 'memo';
-      if (window.lucide) window.lucide.createIcons();
     });
   }
 
@@ -2812,7 +3170,6 @@ function initViewSlider() {
     btnGotoCalendar.addEventListener('click', () => {
       viewSlider.classList.remove('show-memo');
       state.activeView = 'calendar';
-      if (window.lucide) window.lucide.createIcons();
     });
   }
 }
@@ -2910,18 +3267,6 @@ function triggerMemoUndo() {
   }
 }
 
-function setSelectedMemo(id) {
-  state.selectedMemoId = id;
-  const allMemos = document.querySelectorAll('.memo-item');
-  allMemos.forEach(el => {
-    if (el.dataset.id === id) {
-      el.classList.add('selected');
-    } else {
-      el.classList.remove('selected');
-    }
-  });
-}
-
 function changeMemoItemLayer(itemId, direction) {
   const idx = state.memoItems.findIndex(m => m.id === itemId);
   if (idx === -1) return;
@@ -2971,7 +3316,7 @@ function applyMemoTransform() {
   const panY = state.memoPanY || 0;
 
   if (viewport) {
-    viewport.style.transform = `translate3d(${panX}px, ${panY}px, 0px) scale(${zoom})`;
+    viewport.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${zoom})`;
     viewport.style.transformOrigin = '0 0';
     viewport.style.setProperty('--memo-zoom-inv', 1 / zoom);
   }
@@ -3067,7 +3412,7 @@ function initMemoCanvas() {
       const canvasY = (mouseY - oldPanY) / oldZoom;
 
       const zoomFactor = e.deltaY < 0 ? 1.1 : 0.9;
-      const newZoom = Math.min(4.0, Math.max(0.02, Math.round((oldZoom * zoomFactor) * 100) / 100));
+      const newZoom = Math.min(4.0, Math.max(0.02, Math.round((oldZoom * zoomFactor) * 10000) / 10000)); // 2자리 반올림은 5% 이하에서 확대/축소가 멈춤
 
       if (newZoom === oldZoom) return;
 
@@ -3079,6 +3424,7 @@ function initMemoCanvas() {
       state.memoPanX = newPanX;
       state.memoPanY = newPanY;
 
+      pulseMemoInteracting(220);
       applyMemoTransform();
     }, { passive: false });
 
@@ -3088,6 +3434,7 @@ function initMemoCanvas() {
     });
 
     let isPanning = false;
+    let finishPan = null;
     let isSelecting = false;
     let startX, startY, panXStart, panYStart;
     let selectionBoxEl = null;
@@ -3104,31 +3451,56 @@ function initMemoCanvas() {
 
       if (isPanningClick) {
         e.preventDefault();
+        finishPan?.();
         isPanning = true;
         startX = e.clientX;
         startY = e.clientY;
         panXStart = state.memoPanX || 0;
         panYStart = state.memoPanY || 0;
         scrollContainer.classList.add('panning');
+        setMemoInteracting(true);
 
+        let panRaf = null;
+        let panEvt = null;
+        const panButtonMask = e.button === 1 ? 4 : 2;
+        const applyPan = () => {
+          if (!panEvt) return;
+          state.memoPanX = panXStart + panEvt.clientX - startX;
+          state.memoPanY = panYStart + panEvt.clientY - startY;
+          applyMemoTransform();
+          panEvt = null;
+        };
         const onMouseMove = (moveEvt) => {
           if (!isPanning) return;
-          const dx = moveEvt.clientX - startX;
-          const dy = moveEvt.clientY - startY;
-          state.memoPanX = panXStart + dx;
-          state.memoPanY = panYStart + dy;
-          applyMemoTransform();
+          if (!(moveEvt.buttons & panButtonMask)) { onMouseUp(); return; }
+          panEvt = moveEvt;
+          if (panRaf) return;
+          panRaf = requestAnimationFrame(() => {
+            panRaf = null;
+            if (!panEvt || !isPanning) return;
+            applyPan();
+          });
         };
 
         const onMouseUp = () => {
           if (isPanning) {
             isPanning = false;
+            if (panRaf) { cancelAnimationFrame(panRaf); panRaf = null; }
+            applyPan();
+            releaseMemoInteractingSoon();
             scrollContainer.classList.remove('panning');
             window.removeEventListener('mousemove', onMouseMove);
             window.removeEventListener('mouseup', onMouseUp);
+            window.removeEventListener('blur', onMouseUp);
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+            if (finishPan === onMouseUp) finishPan = null;
           }
         };
 
+        const onVisibilityChange = () => { if (document.hidden) onMouseUp(); };
+        finishPan = onMouseUp;
+        window.addEventListener('blur', onMouseUp);
+        document.addEventListener('visibilitychange', onVisibilityChange);
         window.addEventListener('mousemove', onMouseMove);
         window.addEventListener('mouseup', onMouseUp);
         return;
@@ -3227,7 +3599,7 @@ function initMemoCanvas() {
             }
             selectionBoxEl = null;
 
-            renderMemoCanvas();
+            refreshMemoSelectionUI();
             window.removeEventListener('mousemove', onMouseMove);
             window.removeEventListener('mouseup', onMouseUp);
           }
@@ -3428,7 +3800,7 @@ function initMemoCanvas() {
     // 줌 역보정 (Zoom Inversed Relative Scale): 화면 축소/확대 비율과 관계없이 화면상에서 항상 쾌적하고 또렷한 크기로 생성!
     const targetW = Math.round(260 * invZoom);
     const targetH = Math.round(130 * invZoom);
-    const targetFont = Math.max(12, Math.min(180, Math.round(24 * invZoom)));
+    const targetFont = Math.max(12, Math.min(180, Math.round(18 * invZoom)));
 
     const newMemo = {
       id: 'memo-' + Date.now(),
@@ -3547,7 +3919,7 @@ function initMemoCanvas() {
       if (text && text.trim().length > 0) {
         const targetW = Math.round(280 * invZoom);
         const targetH = Math.round(150 * invZoom);
-        const targetFont = Math.max(12, Math.min(180, Math.round(24 * invZoom)));
+        const targetFont = Math.max(12, Math.min(180, Math.round(18 * invZoom)));
 
         const newMemo = {
           id: 'memo-' + Date.now() + '-' + Math.random().toString(36).substr(2, 4),
@@ -3633,7 +4005,7 @@ function setSelectedMemo(id) {
 function setSelectedMemos(ids) {
   state.selectedMemoIds = Array.isArray(ids) ? ids : [];
   state.selectedMemoId = state.selectedMemoIds[state.selectedMemoIds.length - 1] || null;
-  renderMemoCanvas();
+  refreshMemoSelectionUI();
 }
 
 function toggleMemoSelection(id) {
@@ -3645,7 +4017,55 @@ function toggleMemoSelection(id) {
     state.selectedMemoIds.push(id);
   }
   state.selectedMemoId = state.selectedMemoIds[state.selectedMemoIds.length - 1] || null;
-  renderMemoCanvas();
+  refreshMemoSelectionUI();
+}
+
+// 선택 상태만 바뀐 경우: 카드 DOM 을 전부 파괴/재생성(이미지 재디코딩 포함)하지 않고
+// selected / multi-selected 클래스와 그룹 박스만 갱신합니다.
+function refreshMemoSelectionUI() {
+  const selectedIds = getSelectedMemoIds();
+  const isMulti = selectedIds.length > 1;
+  const cards = document.querySelectorAll('.memo-item');
+  cards.forEach(card => {
+    const sel = selectedIds.includes(card.dataset.id);
+    card.classList.toggle('selected', sel || card.classList.contains('edit-mode'));
+    card.classList.toggle('multi-selected', sel && isMulti);
+  });
+  renderGroupBoundsBox();
+}
+
+// --- 메모 상호작용(드래그/리사이즈/회전/팬/줌) 중에는 값비싼 효과를 잠시 끕니다 ---
+// body.memo-interacting : 카드 backdrop-filter / transition 일시 해제 (style.css 참고)
+let _memoInteractTimer = null;
+let _memoInteractGen = 0;
+function setMemoInteracting(on) {
+  clearTimeout(_memoInteractTimer);
+  _memoInteractTimer = null;
+  _memoInteractGen++;
+  document.body.classList.toggle('memo-interacting', !!on);
+}
+// 2프레임 뒤 해제 (그 사이에 새 상호작용이 시작되면 해제하지 않음)
+function releaseMemoInteractingSoon() {
+  const gen = _memoInteractGen;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (gen === _memoInteractGen) setMemoInteracting(false);
+  }));
+}
+// 휠 줌처럼 "끝"이 명확하지 않은 상호작용용: 마지막 호출 후 ms 뒤 자동 해제
+function pulseMemoInteracting(ms = 160) {
+  document.body.classList.add('memo-interacting');
+  clearTimeout(_memoInteractTimer);
+  _memoInteractTimer = setTimeout(() => {
+    document.body.classList.remove('memo-interacting');
+    _memoInteractTimer = null;
+  }, ms);
+}
+
+// 카드의 transform 문자열 (드래그 중 임시 이동량 + 회전)
+function memoItemTransform(item, dx = 0, dy = 0) {
+  const rot = item.rotation ? `rotate(${item.rotation}deg)` : '';
+  if (dx || dy) return `translate3d(${dx}px, ${dy}px, 0) ${rot}`.trim();
+  return rot;
 }
 
 function resizeSelectedMemos(scaleFactor) {
@@ -3732,7 +4152,7 @@ function renderMemoCanvas(autoFocusId = null) {
 
     // Apply rotation transform
     if (item.rotation) {
-      el.style.transform = `rotate(${item.rotation}deg)`;
+      el.style.transform = memoItemTransform(item);
     }
 
     // Apply card color
@@ -3777,7 +4197,9 @@ function renderMemoCanvas(autoFocusId = null) {
     // Resize Handle (Bottom-Right)
     const resizeHandle = document.createElement('div');
     resizeHandle.className = 'memo-item-resize-handle';
-    resizeHandle.title = '드래그하여 크기 조절 (Ctrl+휠도 가능)';
+    resizeHandle.title = item.type === 'text'
+      ? '드래그: 크기 조절 · 더블클릭: 내용에 맞춤 · Ctrl+휠: 글자 크기'
+      : '드래그하여 크기 조절';
     el.appendChild(resizeHandle);
     makeMemoItemResizable(resizeHandle, el, item);
 
@@ -3916,6 +4338,8 @@ function renderMemoCanvas(autoFocusId = null) {
       }, { passive: false });
     } else if (item.type === 'image') {
       const img = document.createElement('img');
+      img.decoding = 'async'; // 재렌더 시 이미지 디코딩이 메인 스레드를 막지 않도록
+      img.draggable = false;
       img.onerror = () => {
         img.style.display = 'none';
         const errDiv = document.createElement('div');
@@ -4026,7 +4450,18 @@ function renderGroupBoundsBox() {
       };
     });
 
-    const onMouseMove = (moveEvt) => {
+    setMemoInteracting(true);
+    let grpRaf = null;
+    let grpEvt = null;
+    const onMouseMove = (mEvt) => {
+      grpEvt = mEvt;
+      if (grpRaf) return;
+      grpRaf = requestAnimationFrame(() => {
+        grpRaf = null;
+        if (grpEvt) applyGroupResize(grpEvt);
+      });
+    };
+    const applyGroupResize = (moveEvt) => {
       const dx = (moveEvt.clientX - startX) / zoom;
       const dy = (moveEvt.clientY - startY) / zoom;
       const scaleRatioX = Math.max(0.15, (initialBoxW + dx) / initialBoxW);
@@ -4106,7 +4541,11 @@ function renderGroupBoundsBox() {
       });
 
       saveEventsToStorage();
-      renderMemoCanvas();
+      if (grpRaf) { cancelAnimationFrame(grpRaf); grpRaf = null; }
+      setMemoInteracting(false);
+      // 카드 DOM 은 이미 제자리에서 갱신되었으므로 그룹 박스와 보드 영역만 다시 계산
+      renderGroupBoundsBox();
+      updateCanvasBoardBounds();
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
     };
@@ -4132,19 +4571,32 @@ function makeMemoItemRotatable(rotateHandle, el, item) {
     const centerY = rect.top + rect.height / 2;
     const initialRotation = item.rotation || 0;
     const startAngle = Math.atan2(e.clientY - centerY, e.clientX - centerX) * (180 / Math.PI);
+    setMemoInteracting(true);
+    el.classList.add('is-moving');
 
-    const onMouseMove = (moveEvt) => {
+    let rotRaf = null;
+    let rotEvt = null;
+    const onMouseMove = (mEvt) => {
       if (!isRotating) return;
-      const currentAngle = Math.atan2(moveEvt.clientY - centerY, moveEvt.clientX - centerX) * (180 / Math.PI);
-      const angleDiff = Math.round(currentAngle - startAngle);
-      item.rotation = (initialRotation + angleDiff) % 360;
-
-      el.style.transform = `rotate(${item.rotation}deg)`;
+      rotEvt = mEvt;
+      if (rotRaf) return;
+      rotRaf = requestAnimationFrame(() => {
+        rotRaf = null;
+        const moveEvt = rotEvt;
+        if (!moveEvt || !isRotating) return;
+        const currentAngle = Math.atan2(moveEvt.clientY - centerY, moveEvt.clientX - centerX) * (180 / Math.PI);
+        const angleDiff = Math.round(currentAngle - startAngle);
+        item.rotation = (initialRotation + angleDiff) % 360;
+        el.style.transform = memoItemTransform(item);
+      });
     };
 
     const onMouseUp = () => {
       if (isRotating) {
         isRotating = false;
+        if (rotRaf) { cancelAnimationFrame(rotRaf); rotRaf = null; }
+        el.classList.remove('is-moving');
+        setMemoInteracting(false);
         if (initialItemState && item.rotation !== initialItemState.rotation) {
           pushToMemoUndoStack({
             type: 'update',
@@ -4191,6 +4643,31 @@ function updateMemoTextBounds(item) {
 }
 
 function makeMemoItemResizable(resizeHandle, el, item) {
+  resizeHandle.addEventListener('dblclick', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (item.type !== 'text' || item.isEditing) return;
+    const content = el.querySelector('.memo-text-display');
+    if (!content) return;
+    const before = JSON.parse(JSON.stringify(item));
+    const measure = content.cloneNode(true);
+    const textStyle = getComputedStyle(content);
+    const cardStyle = getComputedStyle(el);
+    measure.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;width:max-content;height:auto;max-width:none;transform:none;';
+    for (const key of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing', 'whiteSpace', 'wordBreak', 'overflowWrap']) {
+      measure.style[key] = textStyle[key];
+    }
+    document.body.appendChild(measure);
+    const extra = (a, b, c, d) => [a, b, c, d].reduce((sum, key) => sum + (parseFloat(cardStyle[key]) || 0), 0);
+    item.width = Math.max(60, Math.ceil(measure.getBoundingClientRect().width + extra('paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth') + 1));
+    item.height = Math.max(35, Math.ceil(measure.getBoundingClientRect().height + extra('paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth') + 1));
+    measure.remove();
+    updateMemoTextBounds(item);
+    if (before.width === item.width && before.height === item.height) return;
+    pushToMemoUndoStack({ type: 'update', previousItem: before, newItem: JSON.parse(JSON.stringify(item)) });
+    saveEventsToStorage();
+    renderMemoCanvas();
+  });
   let isResizing = false;
   let startX, startY, initialW;
   let initialPositions = [];
@@ -4226,8 +4703,23 @@ function makeMemoItemResizable(resizeHandle, el, item) {
       };
     });
 
-    const onMouseMove = (moveEvt) => {
+    setMemoInteracting(true);
+    initialPositions.forEach(pos => { if (pos.el) pos.el.classList.add('is-moving'); });
+
+    let rszRaf = null;
+    let rszEvt = null;
+    let didResize = false;
+    const onMouseMove = (mEvt) => {
       if (!isResizing) return;
+      rszEvt = mEvt;
+      if (rszRaf) return;
+      rszRaf = requestAnimationFrame(() => {
+        rszRaf = null;
+        if (rszEvt && isResizing) applyResize(rszEvt);
+      });
+    };
+    const applyResize = (moveEvt) => {
+      didResize = true;
       const zoom = state.memoZoom || 1.0;
       const dx = (moveEvt.clientX - startX) / zoom;
       const dy = (moveEvt.clientY - startY) / zoom;
@@ -4262,11 +4754,15 @@ function makeMemoItemResizable(resizeHandle, el, item) {
     const onMouseUp = () => {
       if (isResizing) {
         isResizing = false;
+        if (rszRaf) { cancelAnimationFrame(rszRaf); rszRaf = null; }
+        if (rszEvt) { applyResize(rszEvt); rszEvt = null; }
+        initialPositions.forEach(pos => { if (pos.el) pos.el.classList.remove('is-moving'); });
+        setMemoInteracting(false);
         let hasChanged = false;
 
         initialPositions.forEach(pos => {
           // 마우스를 놓을 때 텍스트 영역을 침범해있다면 자동으로 전체 텍스트 크기에 맞춰 늘어남!
-          if (pos.el && pos.item.type === 'text') {
+          if (didResize && pos.el && pos.item.type === 'text') {
             const textarea = pos.el.querySelector('textarea');
             const textDisplay = pos.el.querySelector('.memo-text-display');
             const contentEl = textarea || textDisplay;
@@ -4279,7 +4775,7 @@ function makeMemoItemResizable(resizeHandle, el, item) {
             }
           }
 
-          if (pos.initialW !== pos.item.width || pos.initialH !== pos.item.height) {
+          if (didResize && (pos.initialW !== pos.item.width || pos.initialH !== pos.item.height)) {
             hasChanged = true;
             pushToMemoUndoStack({
               type: 'update',
@@ -4291,6 +4787,8 @@ function makeMemoItemResizable(resizeHandle, el, item) {
 
         if (hasChanged) {
           saveEventsToStorage();
+          renderGroupBoundsBox();
+          updateCanvasBoardBounds();
         }
         window.removeEventListener('mousemove', onMouseMove);
         window.removeEventListener('mouseup', onMouseUp);
@@ -4303,9 +4801,16 @@ function makeMemoItemResizable(resizeHandle, el, item) {
 }
 
 function makeMemoItemDraggable(el, item) {
+  let landingTimer = null;
+  el.addEventListener('animationend', event => {
+    if (event.target === el && ['memo-glass-land', 'memo-glass-settle'].includes(event.animationName)) {
+      clearTimeout(landingTimer);
+      el.classList.remove('memo-glass-landing');
+    }
+  });
   let isDragging = false;
-  let isCtrlFontAdjust = false;
-  let startX, startY, initialFontSize;
+
+  let startX, startY;
   let initialPositions = [];
 
   el.addEventListener('mousedown', (e) => {
@@ -4325,51 +4830,9 @@ function makeMemoItemDraggable(el, item) {
       setSelectedMemo(item.id);
     }
 
-    if (e.ctrlKey && item.type === 'text') {
-      // Ctrl + Mouse Drag for Font Size Adjust
-      isCtrlFontAdjust = true;
-      startY = e.clientY;
-      initialFontSize = item.fontSize || 15;
-      const initialItemState = JSON.parse(JSON.stringify(item));
-      e.preventDefault();
-      e.stopPropagation();
-
-      const onMouseMove = (moveEvt) => {
-        if (!isCtrlFontAdjust) return;
-        const dy = startY - moveEvt.clientY;
-        const fontDiff = Math.round(dy / 4);
-        item.fontSize = Math.min(500, Math.max(6, initialFontSize + fontDiff));
-
-        const textarea = el.querySelector('textarea');
-        const textDisplay = el.querySelector('.memo-text-display');
-        if (textarea) textarea.style.fontSize = item.fontSize + 'px';
-        if (textDisplay) textDisplay.style.fontSize = item.fontSize + 'px';
-        updateMemoTextBounds(item);
-      };
-
-      const onMouseUp = () => {
-        if (isCtrlFontAdjust) {
-          isCtrlFontAdjust = false;
-          if (initialItemState && item.fontSize !== initialItemState.fontSize) {
-            pushToMemoUndoStack({
-              type: 'update',
-              previousItem: initialItemState,
-              newItem: JSON.parse(JSON.stringify(item))
-            });
-          }
-          saveEventsToStorage();
-          window.removeEventListener('mousemove', onMouseMove);
-          window.removeEventListener('mouseup', onMouseUp);
-        }
-      };
-
-      window.addEventListener('mousemove', onMouseMove);
-      window.addEventListener('mouseup', onMouseUp);
-      return;
-    }
-
     if (item.isEditing || e.target.tagName === 'TEXTAREA') return;
 
+    clearTimeout(landingTimer);
     isDragging = true;
     startX = e.clientX;
     startY = e.clientY;
@@ -4377,9 +4840,13 @@ function makeMemoItemDraggable(el, item) {
     // 현재 선택된 모든 아이템들의 위치 정보 저장
     const selectedIds = getSelectedMemoIds();
     const selectedItems = state.memoItems.filter(m => selectedIds.includes(m.id));
+    // 드래그 시작 시 한 번만 DOM 조회. 이후에는 left/top(레이아웃) 대신 transform(컴포지터)으로만 움직입니다.
+    const cardById = new Map();
+    document.querySelectorAll('.memo-item').forEach(c => cardById.set(c.dataset.id, c));
     initialPositions = selectedItems.map(m => {
-      const cardEl = document.querySelector(`.memo-item[data-id="${m.id}"]`);
-      if (cardEl) cardEl.style.zIndex = 1000;
+      const cardEl = cardById.get(m.id) || null;
+      if (cardEl) cardEl.classList.remove('memo-glass-landing');
+      if (cardEl) cardEl.classList.add('is-moving');
       return {
         item: m,
         el: cardEl,
@@ -4388,34 +4855,106 @@ function makeMemoItemDraggable(el, item) {
         initialState: JSON.parse(JSON.stringify(m))
       };
     });
+    const groupBoxEl = document.getElementById('memo-group-bounds-box');
+    // Cache visible, rotated bounds once. Screen coordinates also handle board pan/zoom.
+    const snapZoom = state.memoZoom || 1;
+    const bounds = card => {
+      const rect = card.getBoundingClientRect();
+      return { left: rect.left / snapZoom, right: rect.right / snapZoom,
+        top: rect.top / snapZoom, bottom: rect.bottom / snapZoom };
+    };
+    const movingBounds = initialPositions.filter(pos => pos.el).map(pos => bounds(pos.el));
+    const stationaryBounds = [...cardById.entries()]
+      .filter(([id]) => !selectedIds.includes(id)).map(([, card]) => bounds(card));
+    const movingBox = movingBounds.length ? {
+      left: Math.min(...movingBounds.map(b => b.left)), right: Math.max(...movingBounds.map(b => b.right)),
+      top: Math.min(...movingBounds.map(b => b.top)), bottom: Math.max(...movingBounds.map(b => b.bottom))
+    } : null;
+    const snapAxis = (delta, low, high, threshold) => {
+      if (!movingBox) return delta;
+      const anchors = [movingBox[low], (movingBox[low] + movingBox[high]) / 2, movingBox[high]];
+      let correction = 0, closest = threshold;
+      for (const target of stationaryBounds) {
+        const targets = [target[low], (target[low] + target[high]) / 2, target[high]];
+        for (const anchor of anchors) for (const edge of targets) {
+          const distance = edge - (anchor + delta);
+          if (Math.abs(distance) < closest) { closest = Math.abs(distance); correction = distance; }
+        }
+      }
+      return delta + correction;
+    };
+    setMemoInteracting(true);
 
-    const onMouseMove = (moveEvent) => {
-      if (!isDragging) return;
+    let dragRaf = null;
+    let dragEvt = null;
+    let lastDx = 0, lastDy = 0;
+    const applyDrag = (moveEvent) => {
       const zoom = state.memoZoom || 1.0;
-      const dx = (moveEvent.clientX - startX) / zoom;
-      const dy = (moveEvent.clientY - startY) / zoom;
+      let dx = Math.round((moveEvent.clientX - startX) / zoom);
+      let dy = Math.round((moveEvent.clientY - startY) / zoom);
+      if (moveEvent.ctrlKey) {
+        dx = snapAxis(dx, 'left', 'right', 10 / zoom);
+        dy = snapAxis(dy, 'top', 'bottom', 10 / zoom);
+      }
+      if (dx === lastDx && dy === lastDy) return;
+      lastDx = dx; lastDy = dy;
 
       initialPositions.forEach(pos => {
-        pos.item.x = Math.round(pos.initialX + dx);
-        pos.item.y = Math.round(pos.initialY + dy);
+        pos.item.x = pos.initialX + dx;
+        pos.item.y = pos.initialY + dy;
         if (pos.el) {
-          pos.el.style.left = pos.item.x + 'px';
-          pos.el.style.top = pos.item.y + 'px';
+          pos.el.style.transform = memoItemTransform(pos.item, dx, dy);
+          if (pos.item.type === 'text') pos.el.classList.add('memo-glass-dragging');
         }
+      });
+      if (groupBoxEl) groupBoxEl.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+    };
+    const onMouseMove = (moveEvent) => {
+      if (!isDragging) return;
+      // Mouseup may happen outside this window (Alt+Tab, task switch, minimization).
+      if (!(moveEvent.buttons & 1)) { onMouseUp(); return; }
+      dragEvt = moveEvent;
+      if (dragRaf) return;
+      dragRaf = requestAnimationFrame(() => {
+        dragRaf = null;
+        if (dragEvt && isDragging) applyDrag(dragEvt);
       });
     };
 
     const onMouseUp = () => {
       if (isDragging) {
         isDragging = false;
+        if (dragRaf) { cancelAnimationFrame(dragRaf); dragRaf = null; }
+        if (dragEvt) { applyDrag(dragEvt); dragEvt = null; }
         let hasMoved = false;
 
+        // 임시 transform 이동량을 실제 left/top 으로 확정
         initialPositions.forEach(pos => {
-          if (pos.el) pos.el.style.zIndex = '';
+          if (pos.el) {
+            pos.el.classList.remove('is-moving');
+            pos.el.style.left = pos.item.x + 'px';
+            pos.el.style.top = pos.item.y + 'px';
+            pos.el.style.transform = memoItemTransform(pos.item);
+            const hadGlassMotion = pos.el.classList.contains('memo-glass-dragging');
+            pos.el.classList.remove('memo-glass-dragging');
+            if (hadGlassMotion && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+              pos.el.classList.add('memo-glass-landing');
+              // animationend is not guaranteed when styles or visibility change.
+              const landedEl = pos.el;
+              const timer = setTimeout(() => {
+                if (!landedEl.classList.contains('is-moving')) landedEl.classList.remove('memo-glass-landing');
+              }, 650);
+              if (landedEl === el) landingTimer = timer;
+            }
+          }
           if (pos.initialX !== pos.item.x || pos.initialY !== pos.item.y) {
             hasMoved = true;
           }
         });
+        if (groupBoxEl) groupBoxEl.style.transform = '';
+        // transition 을 같은 프레임에 되살리면 transform 이 0 으로 "슬라이드"되는 잔상이 생기므로
+        // left/top 확정이 화면에 반영된 뒤(2프레임 후)에 성능 모드를 해제합니다.
+        releaseMemoInteractingSoon();
 
         if (hasMoved && initialPositions.length > 0) {
           initialPositions.forEach(pos => {
@@ -4431,15 +4970,23 @@ function makeMemoItemDraggable(el, item) {
         }
 
         // 비동기로 무한 캔버스 보드 영역 갱신 (0.000ms 즉시 스무스 마우스 업!)
-        requestAnimationFrame(() => updateCanvasBoardBounds());
+        requestAnimationFrame(() => {
+          renderGroupBoundsBox();
+          updateCanvasBoardBounds();
+        });
 
         window.removeEventListener('mousemove', onMouseMove);
         window.removeEventListener('mouseup', onMouseUp);
+        window.removeEventListener('blur', onMouseUp);
+        document.removeEventListener('visibilitychange', onVisibilityChange);
       }
     };
 
+    const onVisibilityChange = () => { if (document.hidden) onMouseUp(); };
     window.addEventListener('mousemove', onMouseMove);
     window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('blur', onMouseUp);
+    document.addEventListener('visibilitychange', onVisibilityChange);
   });
 }
 
@@ -4462,6 +5009,7 @@ window.addEventListener('keydown', (e) => {
 
         setSelectedMemos([]);
         saveEventsToStorage();
+        renderMemoCanvas();
         showToast(`${itemsToDelete.length}개의 메모 카드가 삭제되었습니다.`);
       }
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {

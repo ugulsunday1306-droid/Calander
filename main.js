@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, globalShortcut, shell, net } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, globalShortcut, shell, net, contentTracing } = require('electron');
 const path = require('path');
 const https = require('https');
 const fs = require('fs');
@@ -435,11 +435,8 @@ if (!gotTheLock) {
       backgroundColor: '#080c14'
     });
 
-    // index.html 즉시 로드 (clearCache 비동기 블로킹 방지)
+    // Preserve Chromium's reusable cache between launches; local files load directly.
     mainWindow.loadFile(path.join(__dirname, 'index.html'));
-    try {
-      mainWindow.webContents.session.clearCache();
-    } catch (e) {}
 
     // F12 또는 Ctrl+Shift+I 키로 개발자 도구 토글 지원
     mainWindow.webContents.on('before-input-event', (event, input) => {
@@ -586,20 +583,65 @@ if (!gotTheLock) {
       cleanUnusedCacheImages(activePaths || []);
     });
 
+    // --- Async / atomic save pipeline (renderer never blocks on disk I/O) ---
+    let _savePending = null;      // latest payload waiting to be written
+    let _saveInFlight = false;    // a write is currently running
+    let _cleanTimer = null;
+
+    function scheduleCacheClean(payload) {
+      if (!payload || !payload.memoItems) return;
+      clearTimeout(_cleanTimer);
+      _cleanTimer = setTimeout(() => {
+        const activePaths = payload.memoItems
+          .filter(m => m.type === 'image' && m.content)
+          .map(m => m.content);
+        cleanUnusedCacheImages(activePaths);
+      }, 3000);
+    }
+
+    async function writeEventsAtomic(payload) {
+      if (!fs.existsSync(desktopDir)) {
+        fs.mkdirSync(desktopDir, { recursive: true });
+      }
+      const tmpPath = desktopPath + '.tmp';
+      await fs.promises.writeFile(tmpPath, JSON.stringify(payload, null, 2), 'utf-8');
+      await fs.promises.rename(tmpPath, desktopPath);
+    }
+
+    async function flushSaveQueue() {
+      if (_saveInFlight) return;
+      while (_savePending) {
+        const payload = _savePending;
+        _savePending = null;
+        _saveInFlight = true;
+        try {
+          await writeEventsAtomic(payload);
+          scheduleCacheClean(payload);
+        } catch (e) {
+          console.error('Failed to save events (async):', e);
+        } finally {
+          _saveInFlight = false;
+        }
+      }
+    }
+
+    // Fire-and-forget save from renderer (preferred path)
+    ipcMain.on('save-events-async', (event, payload) => {
+      _savePending = payload;
+      flushSaveQueue();
+    });
+
+    // Synchronous save (used only on window close so nothing is lost)
     ipcMain.on('save-events', (event, payload) => {
       try {
         if (!fs.existsSync(desktopDir)) {
           fs.mkdirSync(desktopDir, { recursive: true });
         }
-        fs.writeFileSync(desktopPath, JSON.stringify(payload, null, 2), 'utf-8');
-        
-        if (payload && payload.memoItems) {
-          const activePaths = payload.memoItems
-            .filter(m => m.type === 'image' && m.content)
-            .map(m => m.content);
-          cleanUnusedCacheImages(activePaths);
-        }
-
+        _savePending = null;
+        const tmpPath = desktopPath + '.tmp';
+        fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf-8');
+        fs.renameSync(tmpPath, desktopPath);
+        scheduleCacheClean(payload);
         event.returnValue = true;
       } catch (e) {
         console.error('Failed to save events:', e);
@@ -732,6 +774,74 @@ if (!gotTheLock) {
         console.error('Failed to register global shortcut:', e);
         return false;
       }
+    });
+
+    // --- 성능 진단 (렌더러 Ctrl+Shift+D) ---
+    let animationTraceRequested = false;
+    let saveAnimationTrace = null;
+    let traceQuitPending = false;
+    let traceQuitAllowed = false;
+    app.on('before-quit', event => {
+      if (!saveAnimationTrace || traceQuitAllowed) return;
+      event.preventDefault();
+      if (traceQuitPending) return;
+      traceQuitPending = true;
+      const resumeQuit = () => {
+        if (traceQuitAllowed) return;
+        traceQuitAllowed = true;
+        app.quit();
+      };
+      const fallback = setTimeout(resumeQuit, 8000);
+      saveAnimationTrace().finally(() => { clearTimeout(fallback); resumeQuit(); });
+    });
+    ipcMain.handle('start-animation-trace', async event => {
+      if (event.sender !== mainWindow?.webContents) return {status:'invalid-window'};
+      const tracePath = path.join(desktopDir, 'animation_trace.json');
+      if (animationTraceRequested || fs.existsSync(tracePath)) return {status:'already-recorded'};
+      animationTraceRequested = true;
+      const log = value => fs.appendFile(path.join(desktopDir, 'perf_log.txt'), `[RENDER_TRACE] ${value}\n`, () => {});
+      try {
+        await contentTracing.startRecording({
+          included_categories: ['toplevel', 'cc', 'gpu', 'viz', 'devtools.timeline', 'blink.user_timing', 'disabled-by-default-devtools.timeline.frame'],
+          recording_mode: 'record-until-full',
+          trace_buffer_size_in_kb: 32768
+        });
+        log('started: 30 seconds, no screenshots');
+        let stopPromise = null;
+        let stopTimer;
+        saveAnimationTrace = () => {
+          if (!stopPromise) {
+            clearTimeout(stopTimer);
+            stopPromise = contentTracing.stopRecording(tracePath)
+              .then(() => log('saved: animation_trace.json'))
+              .catch(error => log(`stop failed: ${error.message}`))
+              .finally(() => { saveAnimationTrace = null; });
+          }
+          return stopPromise;
+        };
+        stopTimer = setTimeout(() => saveAnimationTrace?.(), 30000);
+        return {status:'recording'};
+      } catch (error) {
+        log(`start failed: ${error.message}`);
+        return {status:'failed'};
+      }
+    });
+    ipcMain.handle('get-perf-env', () => {
+      let gpu = null;
+      try { gpu = app.getGPUFeatureStatus(); } catch (e) { gpu = { error: String(e) }; }
+      return {
+        electron: process.versions.electron,
+        chrome: process.versions.chrome,
+        platform: process.platform,
+        arch: process.arch,
+        gpu,
+        commandLineSwitches: process.argv.slice(1)
+      };
+    });
+    ipcMain.on('perf-log-append', (event, text) => {
+      try {
+        fs.appendFile(path.join(desktopDir, 'perf_log.txt'), text, 'utf-8', () => {});
+      } catch (e) {}
     });
 
     ipcMain.handle('get-auto-launch', () => {

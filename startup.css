@@ -1,0 +1,12 @@
+/* Solid backdrop hides startup preparation; glass is contained within this scene. */
+#startup-splash { position:fixed; inset:0; z-index:2147483646; display:grid; place-items:center; overflow:hidden; background:radial-gradient(ellipse at 28% 24%,#233458 0%,transparent 55%),radial-gradient(ellipse at 78% 78%,#163c48 0%,transparent 52%),#0c121e; color:#f1f5ff; }
+.startup-glass { position:relative; isolation:isolate; width:320px; padding:38px 30px 30px; text-align:center; border-radius:36px; border:1px solid rgba(220,240,255,.3); background:linear-gradient(145deg,rgba(220,240,255,.18),rgba(160,200,255,.035) 48%,rgba(150,230,240,.1)); box-shadow:inset 0 2px 1px rgba(255,255,255,.45),inset 0 -1px 1px rgba(170,220,255,.2),0 28px 80px #02091780; }
+.startup-glass::before { content:''; position:absolute; inset:0; border-radius:inherit; pointer-events:none; background:linear-gradient(120deg,transparent 15%,#ffffff10 28%,transparent 43%); }
+.startup-mark { display:inline-grid; place-items:center; width:80px; height:80px; font-size:48px; line-height:1; color:#e2f5ff; border:1px solid #d9f5ff80; border-radius:28px; background:radial-gradient(circle at 25% 12%,#ffffff70,transparent 55%),linear-gradient(145deg,#c0ddff35,#83d8ef15); box-shadow:inset 0 2px 2px #ffffff90,inset 0 -3px 8px #7dcaff40,0 14px 30px #02091760; animation:startup-liquid 1.5s cubic-bezier(.4,0,.2,1) infinite; }
+.startup-glass h1 { margin:22px 0 9px; font-size:21px; letter-spacing:-.5px; }
+.startup-glass p { font-size:12px; color:#bbcddd; }
+.startup-track { height:4px; margin-top:28px; overflow:hidden; background:#02091750; box-shadow:inset 0 1px 2px #0005,0 1px 0 #fff1; border-radius:8px; }
+.startup-track span { display:block; width:45%; height:100%; background:linear-gradient(90deg,#93b7f0,#e2fbff,#98dfeb); box-shadow:0 0 12px #b4eaff80; border-radius:inherit; animation:startup-progress 1s ease-in-out infinite alternate; }
+@keyframes startup-progress { from { transform:translateX(-80%); } to { transform:translateX(210%); } }
+@keyframes startup-liquid { 0%,100% { transform:scale(1); border-radius:28px; } 45% { transform:scale(.89,1.08); border-radius:36px; } 70% { transform:scale(1.06,.96); border-radius:25px; } }
+@media(prefers-reduced-motion:reduce) { .startup-mark { animation:none; } .startup-track span { animation:none; width:100%; } }

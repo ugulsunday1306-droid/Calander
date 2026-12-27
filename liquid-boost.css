@@ -1,0 +1,162 @@
+/* 리퀴드글라스 강화 레이어. index.html 에서 이 파일과 liquid-refract.js 를 빼면 이전 모습으로 돌아갑니다.
+   굴절(휘어짐)은 liquid-refract.js, 빛과 두께감은 이 파일이 담당합니다. */
+:root {
+  --lg-rim: rgba(255,255,255,.78);
+  --lg-rim-soft: rgba(255,255,255,.3);
+  --lg-cool: rgba(120,220,255,.5);
+  --lg-warm: rgba(255,150,225,.42);
+  --glass-edge: rgba(224,235,255,.24);
+  --glass-shine: rgba(255,255,255,.2);
+  /* 두꺼운 유리 테두리: 위쪽 반사광, 좌우 색수차, 아래쪽 투과광 */
+  --lg-thick:
+    inset 0 1.5px 1px var(--lg-rim),
+    inset 1.5px 0 1.5px -.5px var(--lg-cool),
+    inset -1.5px 0 1.5px -.5px var(--lg-warm),
+    inset 0 -1.5px 1px var(--lg-rim-soft),
+    inset 0 10px 18px -12px rgba(255,255,255,.6),
+    inset 0 -14px 22px -14px rgba(150,215,255,.5);
+}
+[data-theme-mode="light"] {
+  --lg-rim: #fff;
+  --lg-rim-soft: rgba(255,255,255,.9);
+  --lg-cool: rgba(70,170,235,.4);
+  --lg-warm: rgba(235,110,190,.32);
+  --glass-edge: rgba(61,80,113,.2);
+  --glass-shine: rgba(255,255,255,.9);
+}
+
+/* 유리 뒤에서 비쳐 보일 빛. 움직이지 않는 배경이라 추가 렌더링 비용이 없습니다. */
+.app-container {
+  background-image:
+    radial-gradient(ellipse 48% 62% at 2% 4%, color-mix(in srgb, var(--color-accent, #6366f1) 72%, transparent), transparent 72%),
+    radial-gradient(ellipse 42% 55% at 100% 0%, rgba(214,82,220,.36), transparent 72%),
+    radial-gradient(ellipse 55% 60% at 96% 104%, rgba(38,190,220,.46), transparent 72%),
+    radial-gradient(ellipse 42% 48% at 14% 104%, rgba(240,95,150,.32), transparent 72%),
+    radial-gradient(ellipse 45% 40% at 55% 48%, color-mix(in srgb, var(--color-accent, #6366f1) 22%, transparent), transparent 75%) !important;
+}
+[data-theme-mode="light"] .app-container {
+  background-image:
+    radial-gradient(ellipse 48% 62% at 2% 4%, color-mix(in srgb, var(--color-accent, #6366f1) 42%, transparent), transparent 72%),
+    radial-gradient(ellipse 42% 55% at 100% 0%, rgba(244,140,220,.38), transparent 72%),
+    radial-gradient(ellipse 55% 60% at 96% 104%, rgba(80,205,235,.42), transparent 72%),
+    radial-gradient(ellipse 42% 48% at 14% 104%, rgba(255,170,140,.36), transparent 72%) !important;
+}
+
+/* 큰 패널 */
+.sidebar, .main-content { border-color: rgba(255,255,255,.26); box-shadow: var(--lg-thick), 0 18px 50px rgba(0,5,18,.35); }
+.sidebar {
+  border-radius: 26px;
+  background-color: color-mix(in srgb, var(--bg-sidebar) 38%, transparent);
+  background-image:
+    radial-gradient(ellipse 95% 24% at 28% 0%, rgba(255,255,255,.3), transparent 75%),
+    linear-gradient(160deg, rgba(255,255,255,.1), transparent 32%, transparent 72%, rgba(160,220,255,.1));
+}
+.main-content { border-radius: 26px; background-color: color-mix(in srgb, var(--bg-grid) 52%, transparent); }
+[data-theme-mode="light"] :is(.sidebar, .main-content) {
+  border-color: rgba(255,255,255,.95);
+  background-color: rgba(255,255,255,.46) !important;
+  box-shadow: var(--lg-thick), 0 16px 44px rgba(44,64,98,.16);
+}
+.workspace-toolbar { background: linear-gradient(180deg, rgba(255,255,255,.12), rgba(255,255,255,.02)); }
+.calendar-header { background-color: color-mix(in srgb, var(--bg-sidebar) 30%, transparent) !important; }
+.day-header-cell { background-color: transparent; }
+.memo-topbar { background-color: transparent !important; }
+#memo-canvas-scroll { background-color: color-mix(in srgb, var(--bg-grid) 38%, transparent) !important; }
+.memo-canvas-board { background-color: rgba(255,255,255,.07); border-color: rgba(255,255,255,.3); box-shadow: 0 14px 40px rgba(0,5,18,.22), inset 0 2px 2px rgba(255,255,255,.35), inset 0 -2px 2px rgba(150,215,255,.2); }
+.week-picker, .category-item { background: rgba(255,255,255,.07); box-shadow: inset 0 1px 0 rgba(255,255,255,.38), inset 0 -1px 0 rgba(150,215,255,.18); }
+[data-theme-mode="light"] :is(.week-picker, .category-item) { background: rgba(255,255,255,.5); }
+
+/* 일정 카드: 색유리 덩어리. 개수가 많으므로 필터 없이 빛만으로 표현합니다. */
+.event-card {
+  border-radius: 15px;
+  border-top-color: rgba(255,255,255,.7);
+  border-right-color: rgba(255,255,255,.32);
+  border-bottom-color: rgba(255,255,255,.3);
+  background:
+    radial-gradient(ellipse 85% 46px at 24% 0, rgba(255,255,255,.42), transparent 78%),
+    radial-gradient(ellipse 100% 55% at 100% 100%, color-mix(in srgb, var(--event-glass-color, #6366f1) 45%, rgba(200,245,255,.7)), transparent 70%),
+    linear-gradient(155deg, color-mix(in srgb, var(--event-glass-color, #6366f1) 74%, transparent), color-mix(in srgb, color-mix(in srgb, var(--event-glass-color, #6366f1) 62%, #0c1630) 74%, transparent)) !important;
+  box-shadow: var(--lg-thick), 0 8px 20px color-mix(in srgb, var(--event-glass-color, #6366f1) 34%, rgba(0,5,18,.3)) !important;
+}
+.event-card :is(.event-card-title, .event-card-time, .event-card-desc) { text-shadow: 0 1px 3px rgba(0,8,30,.55); }
+.event-card.mini-card { border-radius: 8px; box-shadow: inset 0 1px 1px var(--lg-rim), inset 0 -1px 1px var(--lg-rim-soft) !important; }
+.event-card::after { background: linear-gradient(110deg, transparent 26%, rgba(120,220,255,.16) 38%, rgba(255,255,255,.6) 50%, rgba(255,160,230,.16) 62%, transparent 74%); }
+[data-theme-mode="light"] .event-card {
+  background:
+    radial-gradient(ellipse 85% 46px at 24% 0, rgba(255,255,255,.5), transparent 78%),
+    radial-gradient(ellipse 100% 55% at 100% 100%, color-mix(in srgb, var(--event-glass-color, #6366f1) 60%, rgba(200,245,255,.7)), transparent 70%),
+    linear-gradient(155deg, color-mix(in srgb, var(--event-glass-color, #6366f1) 88%, transparent), color-mix(in srgb, color-mix(in srgb, var(--event-glass-color, #6366f1) 80%, #0c1630) 88%, transparent)) !important;
+  box-shadow: var(--lg-thick), 0 8px 20px color-mix(in srgb, var(--event-glass-color, #6366f1) 30%, transparent) !important;
+}
+/* 끌고 있는 카드 한 장만 실제 굴절 렌즈가 됩니다. */
+.event-card.is-dragging-card.liquid-refracting {
+  background:
+    radial-gradient(ellipse 85% 46px at 24% 0, rgba(255,255,255,.45), transparent 78%),
+    color-mix(in srgb, var(--event-glass-color, #6366f1) 64%, transparent) !important;
+}
+.month-grid { background: rgba(255,255,255,.16); box-shadow: inset 0 1px 1px rgba(255,255,255,.4), 0 10px 30px rgba(0,5,18,.2); }
+.month-day { background: color-mix(in srgb, var(--bg-sidebar) 62%, transparent); }
+.month-day.outside-month { background: color-mix(in srgb, color-mix(in srgb, var(--bg-sidebar) 60%, #000) 72%, transparent); }
+[data-theme-mode="light"] .month-day { background: rgba(255,255,255,.66); }
+[data-theme-mode="light"] .month-day.outside-month { background: rgba(214,222,234,.66); }
+.month-day.month-today { background: color-mix(in srgb, var(--color-accent) 30%, transparent); }
+.month-event {
+  background:
+    linear-gradient(170deg, rgba(255,255,255,.26), transparent 42%),
+    color-mix(in srgb, var(--month-event-color) 42%, transparent);
+  box-shadow: inset 0 1px 1px rgba(255,255,255,.6), inset 0 -1px 1px rgba(170,225,255,.28), 0 4px 10px rgba(0,5,18,.16);
+}
+
+/* 버튼과 탭 */
+:root :is(.btn, .icon-btn, .template-card, .nav-overlay-btn, .memo-zoom-badge) {
+  border-color: rgba(255,255,255,.34);
+  box-shadow: inset 0 1.5px 1px rgba(255,255,255,.7), inset 1px 0 1px -.5px var(--lg-cool), inset -1px 0 1px -.5px var(--lg-warm), inset 0 -1.5px 1px rgba(170,225,255,.32), 0 6px 16px rgba(0,5,18,.2);
+}
+:root :is(.btn, .icon-btn, .template-card, .nav-overlay-btn, .memo-zoom-badge):is(:hover, :focus-visible) {
+  box-shadow: inset 0 2px 2px rgba(255,255,255,.95), inset 1.5px 0 2px -.5px var(--lg-cool), inset -1.5px 0 2px -.5px var(--lg-warm), inset 0 -2px 2px rgba(170,225,255,.5), 0 9px 24px color-mix(in srgb, var(--color-accent, #6366f1) 38%, rgba(0,5,18,.24));
+}
+.btn { border-radius: 14px; }
+.workspace-tabs { background-color: color-mix(in srgb, var(--bg-sidebar) 34%, transparent); border-color: rgba(255,255,255,.24); box-shadow: inset 0 2px 5px rgba(0,5,18,.28), inset 0 -1px 0 rgba(255,255,255,.26), 0 5px 18px rgba(0,5,18,.12); }
+/* 렌즈를 글자 위에 올려야 지나갈 때 글자가 휘어 보입니다 (클릭은 통과). */
+.workspace-tabs .workspace-tab-indicator.liquid-refracting {
+  z-index: 2;
+  border-color: rgba(255,255,255,.5);
+  background: radial-gradient(ellipse 90% 60% at var(--lens-light) -12%, rgba(255,255,255,.42), transparent 75%), linear-gradient(175deg, rgba(255,255,255,.12), transparent 45%, rgba(150,215,255,.16));
+  box-shadow: var(--lg-thick), 0 5px 16px rgba(0,5,18,.3), 0 0 18px color-mix(in srgb, var(--color-accent, #6366f1) 32%, transparent);
+}
+[data-theme-mode="light"] .workspace-tabs .workspace-tab-indicator.liquid-refracting {
+  background: radial-gradient(ellipse 90% 60% at var(--lens-light) -12%, rgba(255,255,255,.8), transparent 75%), rgba(255,255,255,.22);
+  box-shadow: var(--lg-thick), 0 5px 16px rgba(44,64,98,.22), 0 0 0 1px rgba(91,111,140,.14);
+}
+
+/* 팝업: 뒤 배경의 흐림을 없애야 테두리에서 휘는 화면이 보입니다.
+   (부모에 backdrop-filter 가 있으면 자식 렌즈가 뒤 화면을 읽지 못함) */
+.modal-overlay { background: rgba(3,9,20,.34); backdrop-filter: none; -webkit-backdrop-filter: none; }
+:root :is(.modal-card, .options-modal-card).liquid-refracting {
+  border-radius: 32px;
+  border-color: rgba(255,255,255,.42) !important;
+  background-color: color-mix(in srgb, var(--bg-sidebar) 58%, transparent) !important;
+  background-image: radial-gradient(ellipse 80% 22% at 22% 0%, rgba(255,255,255,.28), transparent 78%), linear-gradient(160deg, rgba(255,255,255,.08), transparent 40%, rgba(150,215,255,.08)) !important;
+  box-shadow: var(--lg-thick), 0 34px 90px rgba(0,5,18,.5) !important;
+}
+[data-theme-mode="light"] .modal-overlay { background: rgba(40,56,86,.2); }
+:root[data-theme-mode="light"] :is(#event-modal, .modal-overlay) :is(.modal-card, .options-modal-card).liquid-refracting {
+  background-image: radial-gradient(ellipse 80% 22% at 22% 0%, #fff, transparent 78%) !important;
+  background-color: rgba(248,250,253,.66) !important;
+  box-shadow: var(--lg-thick), 0 30px 80px rgba(44,64,98,.3) !important;
+}
+.modal-card :is(input, textarea, select), .options-section { box-shadow: inset 0 2px 5px rgba(0,5,18,.2), inset 0 -1px 0 rgba(255,255,255,.18); }
+
+/* 토스트와 배율 표시 */
+.toast-notification.liquid-refracting { background: radial-gradient(ellipse 80% 60% at 30% 0, rgba(255,255,255,.26), transparent 80%), rgba(13,19,36,.5); border-color: rgba(255,255,255,.42); box-shadow: var(--lg-thick), 0 16px 40px rgba(0,4,16,.45); }
+[data-theme-mode="light"] .toast-notification.liquid-refracting { background: rgba(255,255,255,.6); }
+:root .memo-zoom-badge.liquid-refracting { color: #fff; background-color: rgba(15,22,36,.34); border-color: rgba(255,255,255,.45); box-shadow: var(--lg-thick), 0 8px 22px rgba(0,5,18,.3); text-shadow: 0 1px 3px rgba(0,8,30,.7); }
+
+/* 메모 카드: 많아도 부드럽게 움직이도록 정적인 빛만 사용합니다. */
+.memo-item-text { border-radius: 18px; border-color: rgba(255,255,255,.34) !important; box-shadow: var(--lg-thick), 0 10px 26px rgba(0,5,18,.28); }
+.memo-item-text.view-mode:not(.selected) { background-image: radial-gradient(ellipse 85% 52px at 24% 0, rgba(255,255,255,.3), transparent 78%), linear-gradient(160deg, rgba(255,255,255,.07), transparent 45%, rgba(150,215,255,.12)) !important; }
+.memo-item-text:is(.selected, :hover):not(.edit-mode) { box-shadow: var(--lg-thick), 0 14px 34px rgba(0,5,18,.34) !important; }
+.memo-item-image { border-radius: 16px; border-color: rgba(255,255,255,.34); box-shadow: inset 0 1.5px 1px rgba(255,255,255,.7), 0 10px 26px rgba(0,5,18,.28); }
+.memo-item-image img { border-radius: 12px; }
+/* 탭 렌즈가 뒤 화면을 직접 읽도록 부모의 블러를 끕니다 (블러 한 겹이 줄어 더 가볍습니다). */
+.workspace-tabs { backdrop-filter: none; -webkit-backdrop-filter: none; }

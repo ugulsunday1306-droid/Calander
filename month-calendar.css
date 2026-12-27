@@ -1,0 +1,68 @@
+#calendar-mode-toggle { gap:0; }
+#calendar-mode-toggle .workspace-tab { width:100px; font-size:.76rem; }
+#calendar-mode-toggle .workspace-tab-indicator { width:100px; }
+#calendar-mode-toggle.memo-active .workspace-tab-indicator { transform:translateX(100px); }
+#calendar-mode-toggle button[aria-pressed="true"] { color:var(--text-main) !important; text-shadow:0 1px 5px rgba(0,0,0,.12); }
+#calendar-view-page > [hidden] { display:none !important; }
+#calendar-view-page { overflow:hidden; }
+#calendar-view-page > .calendar-wrapper,
+#calendar-view-page .month-grid { transform-origin:0 0; }
+.month-calendar { flex:1; min-height:0; width:100%; overflow:auto; padding:20px; color:var(--text-main); }
+.month-heading { display:flex; align-items:baseline; justify-content:space-between; gap:16px; margin:0 0 18px; }
+.month-heading h2 { font-size:1.45rem; letter-spacing:-.04em; font-weight:650; }
+.month-heading > span { font-size:.72rem; color:var(--text-muted); }
+.month-weekdays, .month-grid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); min-width:630px; }
+.month-weekdays { text-align:center; padding:0 0 10px; font-size:.75rem; color:var(--text-muted); }
+.month-weekdays > :nth-child(6) { color:#659de4; }
+.month-weekdays > :nth-child(7) { color:#e8768d; }
+.month-grid { gap:1px; background:var(--glass-edge); border:1px solid var(--glass-edge); border-radius:18px; overflow:hidden; }
+.month-day { min-height:92px; padding:7px; display:flex; flex-direction:column; gap:5px; background:var(--bg-sidebar); }
+.month-rows-changing .month-day { overflow:hidden; }
+.month-day.outside-month { background:color-mix(in srgb,var(--bg-sidebar) 68%,#000); }
+[data-theme-mode="light"] .month-day.outside-month { background:#e0e5ed; }
+.outside-month .month-day-add { color:var(--text-muted); }
+.month-day.month-today { background:color-mix(in srgb,var(--color-accent) 17%,var(--bg-sidebar)); box-shadow:inset 0 0 0 2px var(--color-accent); }
+.month-day-add { display:flex; align-items:center; justify-content:space-between; width:100%; background:transparent; color:var(--text-main); border:0; border-radius:8px; padding:4px 7px; cursor:pointer; text-align:left; font-size:.83rem; font-weight:650; }
+.month-day-add span { color:var(--text-muted); font-size:1rem; font-weight:400; }
+.month-day-add { gap:5px; padding:2px 0 7px; margin-bottom:2px; border-bottom:1px solid var(--glass-edge); border-radius:0; }
+.month-day-add .month-date-number { display:grid; place-items:center; flex-shrink:0; width:30px; height:30px; border-radius:9px; background:var(--glass-wash); color:var(--text-main); font-size:1rem; font-weight:750; font-variant-numeric:tabular-nums; border:1px solid var(--glass-edge); }
+.month-day-add .month-date-label { font-size:.6rem; font-weight:650; margin-right:auto; white-space:nowrap; }
+.outside-month .month-date-number { background:transparent; color:var(--text-muted); border-color:transparent; }
+.outside-month .month-event { opacity:.75; }
+.outside-month .month-event:hover { opacity:1; }
+.month-today .month-date-number { background:var(--color-accent); color:white; border-color:transparent; box-shadow:0 2px 7px var(--theme-accent-glow); }
+.month-today .month-date-label { color:var(--color-accent); }
+.month-today .month-day-add { color:var(--color-accent); }
+.month-day-add:hover { background:var(--glass-wash); }
+.month-event { display:flex; flex-direction:column; gap:2px; width:100%; min-width:0; text-align:left; padding:5px 7px; border:1px solid var(--glass-edge); border-left:3px solid var(--month-event-color); border-radius:7px; background:color-mix(in srgb,var(--month-event-color) 12%,var(--bg-sidebar)); color:var(--text-main); cursor:pointer; transition:translate .18s ease,box-shadow .18s ease; }
+.month-event:hover { translate:0 -1px; box-shadow:0 3px 8px rgba(0,0,0,.12); }
+.month-event-time { font-size:.59rem; color:var(--text-muted); white-space:nowrap; }
+.month-event-title { font-size:.73rem; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; }
+.month-more { text-align:left; padding:3px 7px; color:var(--color-accent); border:0; background:transparent; cursor:pointer; font-size:.7rem; }
+@media(max-width:900px) { .month-heading > span { display:none; } .month-calendar { padding:12px; } .workspace-tools .workspace-context { display:none; } }
+@media(prefers-reduced-motion:reduce) { .month-event { transition:none; } }
+
+/* Liquid drag uses a small floating surface, never a filter on the whole grid. */
+.month-event { touch-action:none; user-select:none; cursor:grab; }
+.month-event.month-drag-source { opacity:.25; }
+.month-day.month-drop-target { box-shadow:inset 0 0 0 2px var(--color-accent); background:color-mix(in srgb,var(--color-accent) 22%,var(--bg-sidebar)); }
+.month-drag-ghost { position:fixed; z-index:10000; pointer-events:none; }
+.month-drag-ghost .month-event { pointer-events:none; opacity:1; translate:none; background-image:linear-gradient(145deg,#ffffff40,transparent 55%,#ffffff10); border:1px solid var(--month-event-color); box-shadow:inset 0 2px 1px #ffffff60,0 12px 24px #0004; transform-origin:center; will-change:transform; }
+
+/* Month cards share the glass rim and softly tinted surface of the workspace. */
+.month-event {
+  position:relative;
+  border:1px solid color-mix(in srgb,var(--month-event-color) 32%,var(--glass-edge));
+  border-left:3px solid var(--month-event-color);
+  border-radius:11px;
+  background:linear-gradient(135deg,var(--glass-shine),transparent 48%),linear-gradient(170deg,transparent 55%,var(--glass-wash)),color-mix(in srgb,var(--month-event-color) 13%,var(--bg-sidebar));
+  box-shadow:inset 0 1px 0 var(--glass-shine),inset 0 -1px 0 var(--glass-wash),0 3px 8px rgba(0,5,18,.1);
+  transition:translate .2s cubic-bezier(.2,.8,.2,1),box-shadow .2s,border-color .2s;
+}
+.month-event:hover {
+  border-color:color-mix(in srgb,var(--month-event-color) 65%,var(--glass-edge));
+  box-shadow:inset 0 1px 0 var(--glass-shine),0 5px 12px rgba(0,5,18,.18);
+}
+.month-event-time { color:color-mix(in srgb,var(--text-main) 75%,var(--text-muted)); }
+.month-event:focus-visible { outline:2px solid var(--month-event-color); outline-offset:2px; }
+@media(prefers-reduced-motion:reduce) { .month-event { transition:none; } }

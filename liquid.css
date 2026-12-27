@@ -1,0 +1,91 @@
+/* Liquid-inspired optics: local highlights, no full-canvas refraction pass. */
+:root { --liquid-rim: rgba(255,255,255,.42); }
+.event-card {
+  isolation: isolate;
+  border-radius: 12px;
+  border-top: 1px solid rgba(255,255,255,.38);
+  border-right: 1px solid rgba(255,255,255,.16);
+  border-bottom: 1px solid rgba(255,255,255,.12);
+  background:
+    radial-gradient(ellipse at 0% 0%, rgba(255,255,255,.2), transparent 65%),
+    linear-gradient(145deg, color-mix(in srgb, color-mix(in srgb, var(--event-glass-color, #6366f1) 70%, #182234) 94%, transparent) 0%, color-mix(in srgb, color-mix(in srgb, var(--event-glass-color, #6366f1) 35%, #182234) 94%, transparent) 100%) !important;
+  box-shadow: 0 5px 14px rgba(0,5,18,.2), inset 0 1px 0 rgba(255,255,255,.22), inset 0 -1px 0 rgba(255,255,255,.08) !important;
+  color: #fff !important;
+}
+/* Edge optics stay behind labels and never intercept resizing or clicks. */
+.event-card::before, .event-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: -1;
+}
+.event-card::before {
+  background: radial-gradient(ellipse at 95% 100%, rgba(186,231,255,.18), transparent 55%);
+  box-shadow: inset 1px 0 0 rgba(255,255,255,.16), inset -1px 0 0 rgba(255,255,255,.12);
+}
+.event-card::after {
+  background: linear-gradient(110deg, transparent 30%, rgba(255,255,255,.025) 40%, rgba(255,255,255,.28) 50%, rgba(255,255,255,.025) 60%, transparent 70%);
+  transform: translateX(-110%);
+  opacity: 0;
+}
+.event-card.liquid-created::after { animation: liquid-sweep 1050ms cubic-bezier(.2,.65,.3,1) both; }
+.event-card:hover:not(.liquid-created)::after { animation: liquid-sweep 850ms ease-out both; }
+.event-card:hover { transform: none; filter: none; }
+.event-card.selected {
+  filter: none !important;
+  outline: 2px solid var(--color-accent, #818cf8) !important;
+  box-shadow: 0 6px 20px rgba(0,5,18,.26), inset 0 1px 0 rgba(255,255,255,.55) !important;
+}
+.event-card .event-card-title, .event-card .event-card-time,
+.event-card .event-card-desc { color: #fff !important; }
+.event-card .event-card-desc { opacity: .85; }
+.event-card.mini-card { border-radius: 6px; }
+.drag-preview-box {
+  border: 1px solid var(--liquid-rim);
+  background: linear-gradient(145deg, rgba(255,255,255,.18), transparent), color-mix(in srgb, var(--color-accent, #6366f1) 24%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.45), 0 4px 15px var(--theme-accent-glow);
+  border-radius: 10px;
+}
+/* Small controls get a curved reflection that glides on hover/focus. */
+:root :is(.btn, .icon-btn, .template-card, .nav-overlay-btn, .memo-zoom-badge) {
+  background-image:
+    radial-gradient(ellipse at 20% -40%, rgba(255,255,255,.32), transparent 70%),
+    linear-gradient(120deg, transparent 28%, rgba(255,255,255,.12) 48%, transparent 68%) !important;
+  background-size: 100% 100%, 240% 100%;
+  background-position: 0 0, 100% 0;
+  box-shadow: inset 0 1px 0 var(--liquid-rim), inset 0 -1px 0 rgba(255,255,255,.07), 0 4px 12px rgba(0,5,18,.12);
+  transition: background-position .55s ease, border-color .2s ease, box-shadow .2s ease;
+}
+:is(.btn, .icon-btn, .template-card, .nav-overlay-btn, .memo-zoom-badge):is(:hover, :focus-visible) {
+  background-position: 0 0, 0% 0;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.65), inset 0 -1px 0 rgba(255,255,255,.12), 0 6px 18px rgba(0,5,18,.16);
+}
+/* Decorative inset only: preserve modal scrolling and external controls. */
+:root :is(.modal-card, .options-modal-card) {
+  background-image: radial-gradient(ellipse at 0% 0%, rgba(255,255,255,.18), transparent 55%), linear-gradient(155deg, var(--glass-wash), transparent 60%) !important;
+  background-color: color-mix(in srgb, var(--bg-sidebar) 92%, transparent) !important;
+  box-shadow: 0 24px 80px rgba(0,5,18,.3), inset 0 1px 0 rgba(255,255,255,.5), inset 1px 0 0 rgba(255,255,255,.12), inset 0 -1px 0 rgba(255,255,255,.12) !important;
+}
+:is(.memo-color-bar, .memo-item-layer-bar, .memo-zoom-badge) {
+  background-image: radial-gradient(ellipse at 20% 0%, rgba(255,255,255,.2), transparent 75%) !important;
+}
+[data-theme-mode="light"] :is(.modal-card, .options-modal-card) {
+  background-color: rgba(248,250,253,.94) !important;
+  box-shadow: 0 24px 70px rgba(44,64,98,.18), inset 0 1px 0 #fff, inset 0 -1px 0 rgba(255,255,255,.7) !important;
+}
+[data-theme-mode="light"] .event-card {
+  box-shadow: 0 5px 14px rgba(44,64,98,.16), inset 0 1px 0 rgba(255,255,255,.48) !important;
+}
+@keyframes liquid-sweep {
+  0% { transform: translateX(-110%); opacity: 0; }
+  20% { opacity: 1; }
+  100% { transform: translateX(110%); opacity: 0; }
+}
+body.drag-active .event-card::after,
+body.resizing-active .event-card::after { animation: none !important; opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .event-card::after { animation: none !important; opacity: 0; }
+  :is(.btn, .icon-btn, .template-card, .nav-overlay-btn, .memo-zoom-badge) { transition: none !important; }
+}
